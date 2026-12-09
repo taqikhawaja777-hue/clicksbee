@@ -283,3 +283,14 @@ export function screenChanged(prev: Uint8Array | null, next: Uint8Array): boolea
   for (let i = 0; i < next.length; i++) if (Math.abs(next[i] - prev[i]) > 16) differing++;
   return differing / next.length > 0.01;
 }
+
+/**
+ * Idle report bandwidth saver: two 32x18 grey thumbnails show the same screen
+ * when under 2% of their pixels changed noticeably (a ticking clock is fine).
+ */
+export function isSameScreen(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length || a.length === 0) return false;
+  let changed = 0;
+  for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 24) changed++;
+  return changed / a.length < 0.02;
+}

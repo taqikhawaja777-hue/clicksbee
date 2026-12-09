@@ -974,7 +974,11 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
       const fetchedUser = profileFromServer(u, cleanEmail);
       const isOfficeAccount = !!fetchedUser.category && OFFICE_CATEGORIES.includes(fetchedUser.category);
-      if (requestedPortal === 'MANAGER' && fetchedUser.role !== 'MANAGER') {
+      if (
+        requestedPortal === 'MANAGER' &&
+        fetchedUser.role !== 'MANAGER' &&
+        fetchedUser.role !== 'ADMIN'
+      ) {
         apiService.clearToken();
         throw new Error('Only Admin/Boss and HR accounts can sign in here.');
       }

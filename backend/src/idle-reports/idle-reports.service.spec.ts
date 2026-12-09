@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { decodeImage, IdleReportsService, pickImageIndexes, summariseEpisode } from './idle-reports.service';
+import { decodeImage, IdleReportsService, pickImageIndexes, summariseEpisode, UNCHANGED_SUMMARY } from './idle-reports.service';
 
 // 2026-11-13 15:44 Asia/Karachi (inside shift, not a break)
 const NOW = new Date('2026-11-13T10:44:00.000Z');
@@ -39,6 +39,26 @@ describe('IdleReportsService', () => {
     await flush();
     expect(monitor.analyzeScreenshot).toHaveBeenCalledWith(expect.objectContaining({ employeeId: 'u1', persist: false }));
     expect(prisma.idleCapture.update).toHaveBeenCalledWith({ where: { id: 'cap1' }, data: { summary: 'YouTube video playing in Chrome' } });
+  });
+
+  it('bandwidth: unchanged screen -> no picture stored, no AI call; the AI reads the small copy', async () => {
+    const { service, prisma, monitor } = setup();
+    const res = await service.recordCapture(EMPLOYEE, { idleSince: IDLE_SINCE, unchanged: true, cameraStatus: 'OFF' }, NOW);
+    expect(res).toMatchObject({ recorded: true, unchanged: true });
+    expect(prisma.idleCapture.create.mock.calls[0][0].data).toMatchObject({ screenshot: null, summary: UNCHANGED_SUMMARY });
+    await flush();
+    expect(monitor.analyzeScreenshot).not.toHaveBeenCalled();
+
+    const small = `data:image/jpeg;base64,${Buffer.from('small-copy').toString('base64')}`;
+    const later = new Date(NOW.getTime() + 60_000);
+    await service.recordCapture(EMPLOYEE, { idleSince: IDLE_SINCE, screenshot: JPEG, analysisImage: small, cameraStatus: 'OFF' }, later);
+    await flush();
+    expect(monitor.analyzeScreenshot).toHaveBeenCalledWith(expect.objectContaining({ imageBase64: small }));
+
+    // Unchanged minutes never show up in the one-line summary.
+    expect(summariseEpisode([{ summary: 'CRM open', cameraStatus: 'OFF' }, { summary: UNCHANGED_SUMMARY, cameraStatus: 'OFF' }])).toBe(
+      'CRM open Camera presence was not active.',
+    );
   });
 
   it('keeps no camera picture when camera presence is off', async () => {

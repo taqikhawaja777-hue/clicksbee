@@ -155,6 +155,14 @@ export interface LeadRecipient {
 
 export type IdleCameraStatus = 'PRESENT' | 'AWAY' | 'OFF';
 
+export interface BandwidthReport {
+  days: number;
+  totalMb: number;
+  estimatedCostUsd: number;
+  perDay: { date: string; mb: number }[];
+  perFeature: { key: string; mb: number }[];
+}
+
 export interface IdleReportEpisode {
   id: string;
   userId: string;
@@ -634,11 +642,18 @@ class ApiService {
   async recordIdleCapture(body: {
     idleSince: string;
     capturedAt: string;
-    screenshot: string;
+    screenshot?: string;
+    analysisImage?: string;
+    unchanged?: boolean;
     camera?: string;
     cameraStatus: IdleCameraStatus;
   }) {
     return this.post('/idle-reports/capture', body);
+  }
+
+  /** Admin/HR: outgoing bandwidth per day and feature (what Render bills). */
+  async getBandwidthReport(days = 30) {
+    return this.get<{ data: BandwidthReport }>(`/admin/bandwidth?days=${days}`);
   }
 
   async getIdleReport(from: string, to: string) {

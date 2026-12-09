@@ -39,7 +39,7 @@ async function sendIdleCapture(idleSince: string): Promise<void> {
   if (!ipcRenderer?.invoke) return;
   try {
     const [shot, presence] = await Promise.all([
-      ipcRenderer.invoke('capture-idle-screenshot'),
+      ipcRenderer.invoke('capture-idle-screenshot', idleSince),
       // Loaded only when someone is idle - keeps the camera/face library out of app start-up.
       import('./src/services/presenceDetector')
         .then((m) => m.captureIdlePresence())
@@ -49,7 +49,8 @@ async function sendIdleCapture(idleSince: string): Promise<void> {
     await apiService.recordIdleCapture({
       idleSince,
       capturedAt: new Date().toISOString(),
-      screenshot: shot.screenshot,
+      // Unchanged screen: no picture and no AI call (bandwidth) - the camera check still counts.
+      ...(shot.unchanged ? { unchanged: true } : { screenshot: shot.screenshot, analysisImage: shot.analysisImage }),
       camera: presence.frameData,
       cameraStatus: presence.status,
     });

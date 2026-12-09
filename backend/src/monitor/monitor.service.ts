@@ -8,14 +8,13 @@ export interface AnalyzeScreenshotDto {
   employeeId: string;
   imageBase64: string;
   timestamp?: string;
-  // Defaults true (the original, always-persisted behavior) so any other
-  // caller keeps working unchanged. The Live Monitor page's dedicated
-  // 10-second capture loop passes false - persisting a full screenshot
-  // every 10s (vs. the existing 5-minute archival loop) would bloat the
-  // Screenshot gallery table ~30x for a page that only needs the latest
-  // live result, not a permanent history.
+  // Defaults FALSE: writing every screenshot to MongoDB is outgoing bandwidth
+  // Render bills, and the Live Monitor page only needs the latest summary.
   persist?: boolean;
 }
+
+// ~330 KB of JPEG; 1.0.11's Live Monitor / idle captures are well under this.
+export const MAX_ANALYSIS_IMAGE_CHARS = 450_000;
 
 export interface ActivityAnalysisResult {
   summary: string;
@@ -62,8 +61,28 @@ export class MonitorService {
    * Analyze screenshot using GeminiVisionService and broadcast update
    */
   async analyzeScreenshot(dto: AnalyzeScreenshotDto): Promise<{ success: boolean; data?: ActivityAnalysisResult }> {
-    const { employeeId, imageBase64, timestamp, persist = true } = dto;
+    const { employeeId, imageBase64, timestamp, persist = false } = dto;
     const captureTime = timestamp || new Date().toISOString();
+
+    // Old app versions send full-size PNGs (0.4-2 MB). Forwarding those to the
+    // AI is billed outgoing bandwidth - refuse them; 1.0.11+ sends ~100 KB JPEGs.
+    if (!imageBase64 || imageBase64.length > MAX_ANALYSIS_IMAGE_CHARS) {
+      this.logger.warn(`[MonitorService] Refused screenshot for ${employeeId}: ${imageBase64?.length || 0} chars (update the desktop app)`);
+      return {
+        success: false,
+        data: {
+          summary: 'Screenshot too large - please update WorkTrackPro on this PC to the latest version.',
+          taskRelevance: 'No',
+          activityType: 'Idle',
+          confidenceScore: 0,
+          status: 'IDLE',
+          activeWindow: 'Update required',
+          timestamp: captureTime,
+          detectedApps: [],
+          concerns: ['Desktop app out of date'],
+        },
+      };
+    }
 
     // Look up the real employee (with department + resignation status)
     // BEFORE spending a Gemini API call - a resigned employee shouldn't be
@@ -139,10 +158,11 @@ export class MonitorService {
       return { success: false, data: unavailableResult };
     }
 
+    // No imageUrl here: the screenshot is never echoed back to the uploader or
+    // pushed to managers (Live Monitor shows the summary only).
     const analysisResult: ActivityAnalysisResult = {
       ...visionResult,
       timestamp: captureTime,
-      imageUrl: imageBase64,
     };
 
     // Broadcast via WebSocket Gateway - includes department/resignation
@@ -169,6 +189,7 @@ export class MonitorService {
           data: {
             userId: user.id,
             fileUrl: imageBase64,
+            // (only when a caller explicitly asks for persist: true)
             capturedAt: new Date(captureTime),
             isTaskRelevant: analysisResult.taskRelevance === 'Yes',
             aiSummary: analysisResult.summary,

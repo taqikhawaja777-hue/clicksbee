@@ -60,7 +60,10 @@ services:
     runtime: docker
     dockerfilePath: ./productivity_service/Dockerfile
     dockerContext: ./productivity_service
-    plan: starter # NOT free - the free tier spins down after 15 min idle, which would silently stop the APScheduler cron jobs (scheduled breaks) from firing at all
+    # Free to save cost. While employees' apps are open their camera presence checks
+    # keep it awake; asleep (nights/weekends) its 2-3 PM break job can be skipped -
+    # harmless, the main backend and the desktop app apply the break themselves.
+    plan: free
     envVars:
       - key: SUPABASE_URL
         sync: false

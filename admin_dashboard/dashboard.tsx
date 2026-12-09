@@ -85,6 +85,8 @@ type NavItem = { name: string; label?: string; icon: React.ComponentType<{ class
 function buildCategoryNav(category?: Category): NavItem[] | null {
   switch (category) {
     case 'ADMIN':
+    case 'HR':
+      // Admin/Boss and HR are the same role - same full menu.
       return [
         { name: 'Dashboard', icon: LayoutDashboard },
         { name: 'Employees', icon: Users },
@@ -103,19 +105,6 @@ function buildCategoryNav(category?: Category): NavItem[] | null {
         { name: 'Candidates', icon: Briefcase },
         { name: 'Notifications', icon: Bell },
         { name: 'Settings', icon: Settings },
-      ];
-    case 'HR':
-      // No screenshots, Live Monitor, camera, agent productivity or dialer reports.
-      return [
-        { name: 'Dashboard', icon: LayoutDashboard },
-        { name: 'Employees', icon: Users },
-        { name: 'Attendance', icon: Clock },
-        { name: 'Task Productivity', icon: ClipboardList },
-        { name: 'Create Task', icon: PlusCircle },
-        { name: 'Reports', icon: FileText },
-        { name: 'Logs', icon: History },
-        { name: 'Candidates', icon: Briefcase },
-        { name: 'Notifications', icon: Bell },
       ];
     case 'SM':
       // Overall employee dashboard, dialer reports, agent productivity (no camera),
@@ -140,17 +129,11 @@ function buildCategoryNav(category?: Category): NavItem[] | null {
       ];
     case 'BACK_OFFICE':
     case 'VALIDATOR':
-      // Like a normal employee, not management - but no check-in/out or duty
-      // hours: attendance is recorded automatically at sign-in, any time.
+    case 'CLOSER':
+      // Like a normal employee, not management - but no check-in/out, no work
+      // session and no duty hours: attendance starts automatically at sign-in.
       return [
         { name: 'Dashboard', icon: LayoutDashboard },
-        { name: 'My Tasks', icon: CheckSquare },
-        { name: 'Notifications', icon: Bell },
-      ];
-    case 'CLOSER':
-      // Not management: tracking only (plus their own tasks and messages).
-      return [
-        { name: 'Tracking', icon: ShieldCheck },
         { name: 'My Tasks', icon: CheckSquare },
         { name: 'Notifications', icon: Bell },
       ];
@@ -557,7 +540,7 @@ export const AdminDashboard: React.FC = () => {
       ];
   const allowedPage = (name: string) => navItems.some((n: NavItem) => n.name === name);
   const isAutoTracked = !!category && AUTO_TRACKED_CATEGORIES.includes(category);
-  const isFlexibleHours = category === 'BACK_OFFICE' || category === 'VALIDATOR';
+  const isFlexibleHours = category === 'BACK_OFFICE' || category === 'VALIDATOR' || category === 'CLOSER';
 
   return (
     <div className={`flex h-screen w-screen font-sans overflow-hidden select-none transition-colors duration-200 ${

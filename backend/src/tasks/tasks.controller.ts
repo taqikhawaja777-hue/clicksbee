@@ -98,8 +98,9 @@ export class TasksController {
     @CurrentUser('id') reqUserId: string,
     @CurrentUser('organizationId') organizationId: string,
     @AccessRole() role: string,
+    @Req() req: any,
   ) {
-    return this.taskSheetsService.getSheet(id, organizationId, reqUserId, role);
+    return this.taskSheetsService.getSheet(id, organizationId, reqUserId, role, can(req.user, 'sheets.download'));
   }
 
   @ApiOperation({ summary: 'Assignee saves client response / remarks for changed rows (draft)' })
@@ -140,13 +141,14 @@ export class TasksController {
     return this.taskSheetsService.reopen(id, organizationId, reqUserId, role, dto.note);
   }
 
-  @ApiOperation({ summary: 'Manager-only download: ?version=original or completed (default)' })
+  @ApiOperation({ summary: 'HR / Admin-only download: ?version=original or completed (default)' })
   @Get(':id/sheet/file')
   async downloadSheet(
     @Param('id') id: string,
     @CurrentUser('id') reqUserId: string,
     @CurrentUser('organizationId') organizationId: string,
     @AccessRole() role: string,
+    @Req() req: any,
     @Query('version') version?: string,
   ) {
     return this.taskSheetsService.download(
@@ -155,6 +157,7 @@ export class TasksController {
       reqUserId,
       role,
       version === 'original' ? 'original' : 'completed',
+      can(req.user, 'sheets.download'),
     );
   }
 

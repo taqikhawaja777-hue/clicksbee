@@ -191,9 +191,10 @@ describe('Role permissions over the API', () => {
     }
   });
 
-  it('screenshots: Admin only (incl. a legacy SM account whose stored role is ADMIN)', async () => {
+  it('screenshots: Admin/HR only (incl. a legacy SM account whose stored role is ADMIN)', async () => {
     expect(await status('/screenshots/feed', U.admin)).toBe(200);
-    for (const user of [U.hr, U.sm, U.tl, U.closer, U.backOffice, U.validator, U.employee, U.legacySmAdmin]) {
+    expect(await status('/screenshots/feed', U.hr)).toBe(200); // HR = Admin
+    for (const user of [U.sm, U.tl, U.closer, U.backOffice, U.validator, U.employee, U.legacySmAdmin]) {
       expect(await status('/screenshots/feed', user)).toBe(403);
     }
     // a real screenshot file vs a task attachment of the same organization
@@ -202,10 +203,11 @@ describe('Role permissions over the API', () => {
     expect(await status(`/screenshots/file/screenshots%2F${ORG}%2Fu1%2F2026%2F11%2F17%2Fbrief.pdf`, U.closer)).toBe(200);
   });
 
-  it('Live Monitor (AI screen analysis): Admin only', async () => {
+  it('Live Monitor (AI screen analysis): Admin/HR only', async () => {
     expect(await status('/monitor/live/all', U.admin)).toBe(200);
-    for (const user of [U.hr, U.sm, U.tl]) expect(await status('/monitor/live/all', user)).toBe(403);
-    expect(await status('/analytics/employee-summary/x', U.hr)).toBe(403);
+    expect(await status('/monitor/live/all', U.hr)).toBe(200);
+    for (const user of [U.sm, U.tl]) expect(await status('/monitor/live/all', user)).toBe(403);
+    expect(await status('/analytics/employee-summary/x', U.sm)).toBe(403);
   });
 
   it('Candidates: HR and Admin/Boss only', async () => {
@@ -218,7 +220,8 @@ describe('Role permissions over the API', () => {
 
   it('Users page (change categories): Admin only', async () => {
     expect(await status('/admin/users', U.admin)).toBe(200);
-    for (const user of [U.hr, U.sm, U.tl]) expect(await status('/admin/users', user)).toBe(403);
+    expect(await status('/admin/users', U.hr)).toBe(200); // HR assigns teams / categories
+    for (const user of [U.sm, U.tl]) expect(await status('/admin/users', user)).toBe(403);
   });
 
   it('Back Office / Validator / Closer see no reports or dashboards at all', async () => {
@@ -251,17 +254,17 @@ describe('Role permissions over the API', () => {
     expect(tl.body.employees[0]).not.toHaveProperty('threeCxSeconds');
     expect(tl.body.employees[0]).toHaveProperty('idleSeconds');
 
-    expect(await status('/tracking/idle-summary', U.hr)).toBe(403);
+    expect(await status('/tracking/idle-summary', U.hr)).toBe(200); // HR sees everyone
   });
 
-  it('dialer + productivity report: Admin and SM only; HR attendance without dialer/productivity', async () => {
+  it('dialer + productivity report: Admin/HR and SM; Team Lead not', async () => {
     expect(await status('/tracking/productivity-report', U.sm)).toBe(200);
     expect(await status('/tracking/productivity-report', U.admin)).toBe(200);
-    for (const user of [U.hr, U.tl]) expect(await status('/tracking/productivity-report', user)).toBe(403);
+    expect(await status('/tracking/productivity-report', U.hr)).toBe(200);
+    expect(await status('/tracking/productivity-report', U.tl)).toBe(403);
     const hr = await get('/tracking/attendance-report', U.hr);
     expect(hr.status).toBe(200);
-    expect(hr.body.rows[0]).not.toHaveProperty('threeCxSeconds');
-    expect(hr.body.rows[0]).not.toHaveProperty('productivityPercentage');
+    expect(hr.body.rows[0]).toHaveProperty('threeCxSeconds'); // HR = Admin: full data
     const tl = await get('/tracking/attendance-report', U.tl);
     expect(tl.body.rows.map((r: any) => r.employeeId)).toEqual([U.tl.id]);
   });
@@ -275,7 +278,8 @@ describe('Role permissions over the API', () => {
     expect(await log(U.sm, U.backOffice)).toBe(403);
     expect(await log(U.tl, U.closer)).toBe(200);
     expect(await log(U.tl, U.closer2)).toBe(403);
-    expect(await log(U.hr, U.closer)).toBe(403);
+    expect(await log(U.hr, U.backOffice)).toBe(200); // HR = Admin
+    expect(await log(U.employee, U.closer)).toBe(403);
     const people = await get('/activity-log/people', U.tl);
     expect(people.body.map((p: any) => p.id)).toEqual([U.closer.id]);
   });
@@ -305,12 +309,13 @@ describe('Role permissions over the API', () => {
     expect(del.status).toBe(403);
   });
 
-  it('lead-list uploads: Admin and Team Lead may; HR may not', async () => {
+  it('lead-list uploads: Admin, HR and Team Lead may', async () => {
     const upload = (user: any) =>
       request(app.getHttpServer()).post('/tasks/sheets').set('Authorization', as(user)).attach('file', Buffer.from('a,b\n1,2'), 'leads.csv');
     expect((await upload(U.admin)).body.role).toBe('MANAGER');
     expect((await upload(U.tl)).body.role).toBe('MANAGER');
-    expect((await upload(U.hr)).body.role).toBe('EMPLOYEE'); // the service refuses EMPLOYEE uploads
+    expect((await upload(U.hr)).body.role).toBe('MANAGER');
+    expect((await upload(U.closer)).body.role).toBe('EMPLOYEE'); // the service refuses EMPLOYEE uploads
   });
 
   it('tracking uploads are always credited to the signed-in user, never a userId in the body', async () => {

@@ -135,7 +135,8 @@ export class TaskSheetsService {
     };
   }
 
-  async getSheet(taskId: string, organizationId: string, reqUserId: string, role: string) {
+  /** mayDownload: the viewer holds 'sheets.download' (HR / Admin only). */
+  async getSheet(taskId: string, organizationId: string, reqUserId: string, role: string, mayDownload = true) {
     const task = (await this.tasksService.getTaskById(taskId, organizationId, reqUserId, role)) as TaskForSheet;
     const sheet = await this.loadSheet(task.id);
     const { isAssignee, isManager } = this.permissions(task, reqUserId, role);
@@ -147,7 +148,7 @@ export class TaskSheetsService {
       assigneeName: fullName(task.assignee),
       responseOptions: RESPONSE_OPTIONS,
       canEdit: isAssignee && sheet.status === TaskSheetStatus.DRAFT,
-      canDownload: isManager,
+      canDownload: isManager && mayDownload,
       canReopen: isManager && sheet.status === TaskSheetStatus.SUBMITTED,
     };
   }
@@ -255,7 +256,9 @@ export class TaskSheetsService {
     reqUserId: string,
     role: string,
     version: 'original' | 'completed',
+    mayDownload = true,
   ): Promise<StreamableFile> {
+    if (!mayDownload) throw new ForbiddenException('Only HR / Admin can download spreadsheets');
     const task = (await this.tasksService.getTaskById(taskId, organizationId, reqUserId, role)) as TaskForSheet;
     if (!this.permissions(task, reqUserId, role).isManager) {
       throw new ForbiddenException('Only a manager can download this spreadsheet');

@@ -4,6 +4,7 @@ import path from 'path';
 import { getLocalSettings } from './localSettings';
 import { BACKEND_URL } from './serverConfig';
 import { authHeaders } from './authSession';
+import { isSameScreen } from './activityClassifier';
 import { isBeforeShiftEnd, isScheduledBreakNow } from './idleTimeTracker';
 
 const ARCHIVE_CAPTURE_INTERVAL_MS = 60 * 1000;
@@ -332,10 +333,30 @@ export function startAutomatedScreenCaptureLoop(intervalMs: number = ARCHIVE_CAP
  */
 // Capture screenshot and request LLM Vision analysis every 2 minutes (120,000 ms)
 const LIVE_VISION_INTERVAL_MS = 2 * 60 * 1000;
-const LIVE_VISION_JPEG_QUALITY = 60;
+// Bandwidth: the backend forwards Live Monitor / idle images to the AI
+// (billed outgoing traffic). ~1024 px is plenty for the AI to read app names.
+const LIVE_VISION_JPEG_QUALITY = 55;
+const AI_IMAGE_WIDTH = 1024;
+const AI_IMAGE_HEIGHT = 576;
 const IDLE_REPORT_WIDTH = 1600;
 const IDLE_REPORT_HEIGHT = 900;
-const IDLE_REPORT_JPEG_QUALITY = 60;
+const IDLE_REPORT_JPEG_QUALITY = 55;
+
+// Idle report "screen unchanged" check: a 32x18 grey thumbnail per capture.
+const SIGNATURE_W = 32;
+const SIGNATURE_H = 18;
+let lastIdleSignature: { idleSince: string; pixels: Uint8Array } | null = null;
+
+function screenSignature(image: Electron.NativeImage): Uint8Array {
+  const bgra = image.resize({ width: SIGNATURE_W, height: SIGNATURE_H }).toBitmap();
+  const grey = new Uint8Array(SIGNATURE_W * SIGNATURE_H);
+  for (let i = 0; i < grey.length; i++) {
+    grey[i] = Math.round((bgra[i * 4] + bgra[i * 4 + 1] + bgra[i * 4 + 2]) / 3);
+  }
+  return grey;
+}
+
+
 
 async function captureAndAnalyzeForLiveMonitor(forceEmployeeId?: string): Promise<void> {
   const targetId = forceEmployeeId || currentEmployeeContext?.id;
@@ -344,7 +365,7 @@ async function captureAndAnalyzeForLiveMonitor(forceEmployeeId?: string): Promis
   try {
     const sources = await desktopCapturer.getSources({
       types: ['screen'],
-      thumbnailSize: { width: 1280, height: 720 },
+      thumbnailSize: { width: AI_IMAGE_WIDTH, height: AI_IMAGE_HEIGHT },
     });
     if (!sources || sources.length === 0) return;
 
@@ -435,15 +456,28 @@ export function registerCaptureIpcHandlers(): void {
   // Idle Alert Report (IdleAlertWatcher.tsx, once a minute while idle only):
   // one JPEG large enough to read on the report's full-page view; the AI
   // summary is made from the same image.
-  ipcMain.handle('capture-idle-screenshot', async () => {
+  // idleSince identifies the idle period: an unchanged screen within the same
+  // period is reported as `unchanged` (no picture uploaded, no AI call).
+  ipcMain.handle('capture-idle-screenshot', async (_event, idleSince?: string) => {
     try {
       const sources = await desktopCapturer.getSources({
         types: ['screen'],
         thumbnailSize: { width: IDLE_REPORT_WIDTH, height: IDLE_REPORT_HEIGHT },
       });
       if (!sources?.length) return { success: false };
-      const jpeg = sources[0].thumbnail.toJPEG(IDLE_REPORT_JPEG_QUALITY);
-      return { success: true, screenshot: `data:image/jpeg;base64,${jpeg.toString('base64')}` };
+      const frame = sources[0].thumbnail;
+      const signature = screenSignature(frame);
+      const previous = lastIdleSignature;
+      lastIdleSignature = { idleSince: idleSince || '', pixels: signature };
+      if (idleSince && previous?.idleSince === idleSince && isSameScreen(previous.pixels, signature)) {
+        return { success: true, unchanged: true };
+      }
+      const toDataUrl = (jpeg: Buffer) => `data:image/jpeg;base64,${jpeg.toString('base64')}`;
+      return {
+        success: true,
+        screenshot: toDataUrl(frame.toJPEG(IDLE_REPORT_JPEG_QUALITY)),
+        analysisImage: toDataUrl(frame.resize({ width: AI_IMAGE_WIDTH }).toJPEG(LIVE_VISION_JPEG_QUALITY)),
+      };
     } catch (err) {
       console.warn('[CaptureService] Idle report screenshot failed:', err);
       return { success: false };

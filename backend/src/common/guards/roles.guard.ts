@@ -7,7 +7,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { Role } from '@prisma/client';
 import { ROLES_KEY } from '../decorators/roles.decorator';
-import { can, categoryOf } from '../access/access.util';
+import { can, isAdminLike } from '../access/access.util';
 
 /**
  * @Roles() checks, decided by the access category (access.util.ts) rather
@@ -39,7 +39,7 @@ export class RolesGuard implements CanActivate {
     }
 
     if (requiredRoles.includes(Role.EMPLOYEE)) return true;
-    const allowed = requiredRoles.includes(Role.MANAGER) ? can(user, 'managerPortal') : categoryOf(user) === 'ADMIN';
+    const allowed = requiredRoles.includes(Role.MANAGER) ? can(user, 'managerPortal') : isAdminLike(user);
     if (!allowed) {
       throw new ForbiddenException(
         `Insufficient privileges: requires one of [${requiredRoles.join(', ')}] roles`,

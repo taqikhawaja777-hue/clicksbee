@@ -3,7 +3,7 @@ import * as XLSX from 'xlsx';
 import { NotificationRecipientType, NotificationType, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { Category, categoryOf, CATEGORY_LABELS } from '../common/access/access.util';
+import { Category, categoryOf, CATEGORY_LABELS, isAdminLike } from '../common/access/access.util';
 import { decodeImage } from '../idle-reports/idle-reports.service';
 
 export const LEAD_FIELDS = ['customerName', 'contact', 'address', 'offer', 'time', 'reference', 'customerResponse'] as const;
@@ -46,7 +46,7 @@ type SheetRef = { createdBy: string; closerId: string | null; status: string };
 
 /** Creator always; the chosen recipient once it is sent; Admin/Boss always. */
 export function canViewSheet(sheet: SheetRef, user: SheetUser): boolean {
-  if (categoryOf(user) === 'ADMIN') return true;
+  if (isAdminLike(user)) return true;
   if (sheet.createdBy === user.id) return true;
   return sheet.status === 'SENT' && sheet.closerId === user.id;
 }
@@ -58,7 +58,7 @@ export function canViewSheet(sheet: SheetRef, user: SheetUser): boolean {
  * sent - never downloads.
  */
 export function sheetRights(sheet: SheetRef, user: SheetUser) {
-  const admin = categoryOf(user) === 'ADMIN';
+  const admin = isAdminLike(user);
   const creatorDraft = sheet.createdBy === user.id && sheet.status === 'DRAFT';
   const recipient = sheet.status === 'SENT' && sheet.closerId === user.id;
   return {
@@ -96,7 +96,7 @@ export class LeadSheetsService {
 
   /** Mine (created), received (closer), and for Admin every sheet in the organization. */
   async list(user: SheetUser) {
-    const isAdmin = categoryOf(user) === 'ADMIN';
+    const isAdmin = isAdminLike(user);
     const sheets = await this.prisma.leadSheet.findMany({
       where: isAdmin
         ? { organizationId: user.organizationId }

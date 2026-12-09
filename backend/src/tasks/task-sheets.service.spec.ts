@@ -72,6 +72,11 @@ describe('TaskSheetsService', () => {
     expect(forManager).toMatchObject({ canEdit: false, canDownload: true });
 
     await expect(service.download(task.id, 'org', EMPLOYEE, 'EMPLOYEE', 'original')).rejects.toBeInstanceOf(ForbiddenException);
+
+    // A reviewer who is not HR/Admin (e.g. the Team Lead who assigned it) reviews but never downloads.
+    const forTeamLead = await service.getSheet(task.id, 'org', OTHER_MANAGER, 'MANAGER', false);
+    expect(forTeamLead).toMatchObject({ canDownload: false });
+    await expect(service.download(task.id, 'org', OTHER_MANAGER, 'MANAGER', 'original', false)).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it('a manager-role assignee still cannot download the sheet they are filling in', async () => {

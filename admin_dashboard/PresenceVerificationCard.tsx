@@ -6,6 +6,8 @@ import { useShiftSummary } from './src/hooks/useShiftSummary';
 import { attachPresencePreview } from './src/services/presenceDetector';
 import { socketService } from './src/services/socket.service';
 
+const CAMERA_REFRESH_MS = 30_000;
+
 function formatDuration(seconds: number): string {
   const mins = Math.round(seconds / 60);
   const hrs = Math.floor(mins / 60);
@@ -157,12 +159,14 @@ const CameraPreviewCard: React.FC<{
       // Send initial request
       socketService.emit('manager:request_presence_camera', { employeeId });
 
-      // Refresh every 8 seconds while card is displayed
+      // Refresh every 30 seconds while the card is on screen - each frame is
+      // relayed through the backend (billed outgoing bandwidth); skipped while
+      // the app is minimised or behind other windows.
       const interval = setInterval(() => {
-        if (!cancelled) {
+        if (!cancelled && document.visibilityState === 'visible') {
           socketService.emit('manager:request_presence_camera', { employeeId });
         }
-      }, 8000);
+      }, CAMERA_REFRESH_MS);
 
       const timeout = setTimeout(() => {
         if (!cancelled && !gotResponse) {

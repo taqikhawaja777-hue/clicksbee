@@ -7,6 +7,7 @@ import helmet from 'helmet';
 import * as compression from 'compression';
 import { GlobalExceptionFilter } from './common/filters/global-exception.filter';
 import { TransformInterceptor } from './common/interceptors/transform.interceptor';
+import { BandwidthMeterService, routeKey } from './bandwidth/bandwidth-meter.service';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
@@ -21,6 +22,29 @@ async function bootstrap() {
   app.useBodyParser('urlencoded', { limit: '15mb', extended: true });
 
   app.use(helmet());
+
+  // Bandwidth meter: registered BEFORE compression, so compression's output
+  // passes through these wrappers and the bytes counted are the ones sent.
+  const meter = app.get(BandwidthMeterService);
+  app.use((req: any, res: any, next: () => void) => {
+    let bytes = 0;
+    const write = res.write;
+    const end = res.end;
+    const count = (chunk: any, encoding?: any) => {
+      if (chunk) bytes += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk), (typeof encoding === 'string' ? encoding : 'utf8') as BufferEncoding);
+    };
+    res.write = function (chunk: any, encoding?: any, cb?: any) {
+      count(chunk, encoding);
+      return write.call(this, chunk, encoding, cb);
+    };
+    res.end = function (chunk?: any, encoding?: any, cb?: any) {
+      if (chunk && typeof chunk !== 'function') count(chunk, encoding);
+      return end.call(this, chunk, encoding, cb);
+    };
+    res.on('finish', () => meter.add(routeKey(req.originalUrl || req.url), bytes));
+    next();
+  });
+
   const compressionMiddleware = (compression as any).default || compression;
   app.use(compressionMiddleware());
   const frontendOrigins = (process.env.FRONTEND_URL || 'http://localhost:5173')

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEmployee } from './EmployeeContext';
 import {
   X,
   Lock,
@@ -177,8 +178,12 @@ export const TaskSheetWorkspace: React.FC<{
   }, [load]);
 
   const canEdit = !!data?.canEdit;
-  // The assignee's view is protected; a manager (who may download anyway) is not.
-  const isProtected = !!data && !data.canDownload;
+  // Copy limits (phone numbers only) apply to sales employees only; every other
+  // role may copy and paste. Download / print stay HR / Admin only (canDownload).
+  const { user: viewer } = useEmployee();
+  const isSalesEmployee = (viewer.category ?? (viewer.role === 'EMPLOYEE' ? 'EMPLOYEE' : undefined)) === 'EMPLOYEE';
+  const isProtected = !!data && !data.canDownload && isSalesEmployee;
+  const blockPrint = !!data && !data.canDownload;
   const dirtyCount = Object.keys(edits).length;
 
   const rowValue = useCallback(
@@ -295,11 +300,11 @@ export const TaskSheetWorkspace: React.FC<{
         if (canEdit) void save();
         return;
       }
-      if (!isProtected) return;
-      if (key === 'p') {
+      if (key === 'p' && blockPrint) {
         e.preventDefault();
         return;
       }
+      if (!isProtected) return;
       if (isTextEntry(document.activeElement)) return;
       if (key === 'a' || key === 'x') {
         e.preventDefault();
@@ -319,7 +324,7 @@ export const TaskSheetWorkspace: React.FC<{
       document.removeEventListener('copy', blockClipboard, true);
       document.removeEventListener('cut', blockClipboard, true);
     };
-  }, [data, isProtected, canEdit, selected, sheet, copyValue, save, close, reopenOpen]);
+  }, [data, isProtected, blockPrint, canEdit, selected, sheet, copyValue, save, close, reopenOpen]);
 
   const visibleRows = useMemo(() => {
     if (!sheet) return [];

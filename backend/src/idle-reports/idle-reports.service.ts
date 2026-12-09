@@ -1,7 +1,8 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
 import { MonitorService } from '../monitor/monitor.service';
+import { BandwidthMeterService } from '../bandwidth/bandwidth-meter.service';
 import { hasFlexibleHours } from '../common/access/access.util';
 import { isScheduledBreakTime, isWithinShift } from '../common/utils/shift-day.util';
 
@@ -20,12 +21,20 @@ const RETENTION_DAYS = 30;
 // Once a period has ended, only these captures keep their pictures (pruneImages).
 const IMAGES_PER_EPISODE = 3;
 const MAX_EPISODES_WITH_IMAGES = 100;
+// Smaller copy (~1024 px) the AI reads - uploading to Google is billed bandwidth.
+const MAX_ANALYSIS_BYTES = 250 * 1024;
+/** Stored for a minute whose screen did not change: no picture, no AI call. */
+export const UNCHANGED_SUMMARY = 'Screen unchanged since the previous minute';
 
 export interface CaptureInput {
   idleSince: string;
   capturedAt?: string;
-  /** JPEG kept for the report; the AI summary is made from it too. */
-  screenshot: string;
+  /** JPEG kept for the report (left out when `unchanged`). */
+  screenshot?: string;
+  /** Smaller JPEG for the AI only (not stored); falls back to `screenshot`. */
+  analysisImage?: string;
+  /** The screen looks the same as at the previous capture of this idle period. */
+  unchanged?: boolean;
   camera?: string;
   cameraStatus: CameraStatus;
 }
@@ -63,6 +72,7 @@ export function summariseEpisode(captures: { summary: string | null; cameraStatu
   const seen = new Set<string>();
   const screen = captures
     .map((c) => (c.summary || '').trim())
+    .filter((s) => s !== UNCHANGED_SUMMARY)
     .filter((s) => s && !seen.has(s.toLowerCase()) && seen.add(s.toLowerCase()));
   const present = captures.filter((c) => c.cameraStatus === 'PRESENT').length;
   const away = captures.filter((c) => c.cameraStatus === 'AWAY').length;
@@ -90,6 +100,7 @@ export class IdleReportsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly monitorService: MonitorService,
+    @Optional() private readonly meter?: BandwidthMeterService,
   ) {}
 
   async recordCapture(user: CaptureUser, input: CaptureInput, now: Date = new Date()) {
@@ -105,8 +116,11 @@ export class IdleReportsService {
       return { recorded: false, reason: 'Outside working time or during a scheduled break' };
     }
 
-    const screenshot = decodeImage(input.screenshot, MAX_SCREENSHOT_BYTES);
-    if (!screenshot) throw new BadRequestException('screenshot must be a JPEG or PNG data URL under 600 KB');
+    // Unchanged screen: nothing to store or analyse (saves the image upload to
+    // MongoDB and the AI call - both billed outgoing bandwidth).
+    const unchanged = input.unchanged === true;
+    const screenshot = unchanged ? null : decodeImage(input.screenshot, MAX_SCREENSHOT_BYTES);
+    if (!unchanged && !screenshot) throw new BadRequestException('screenshot must be a JPEG or PNG data URL under 600 KB');
     const camera = input.cameraStatus === 'OFF' ? null : decodeImage(input.camera, MAX_CAMERA_BYTES);
 
     const episode = await this.prisma.idleEpisode.upsert({
@@ -125,12 +139,23 @@ export class IdleReportsService {
     }
 
     const capture = await this.prisma.idleCapture.create({
-      data: { episodeId: episode.id, capturedAt, screenshot, camera, cameraStatus: camera ? input.cameraStatus : 'OFF' },
+      data: {
+        episodeId: episode.id,
+        capturedAt,
+        screenshot,
+        camera,
+        cameraStatus: camera ? input.cameraStatus : 'OFF',
+        summary: unchanged ? UNCHANGED_SUMMARY : null,
+      },
       select: { id: true },
     });
+    this.meter?.add('db:idle-images', (screenshot?.length || 0) + (camera?.length || 0));
+    if (unchanged) return { recorded: true, captureId: capture.id, unchanged: true };
 
-    // The AI call takes a few seconds - don't hold the desktop app's request open for it.
-    void this.summarise(capture.id, user.id, input.screenshot, capturedAt);
+    // The AI reads the small copy when the app sent one. The call takes a few
+    // seconds - don't hold the desktop app's request open for it.
+    const forAi = decodeImage(input.analysisImage, MAX_ANALYSIS_BYTES) ? input.analysisImage! : input.screenshot!;
+    void this.summarise(capture.id, user.id, forAi, capturedAt);
     return { recorded: true, captureId: capture.id };
   }
 
@@ -172,7 +197,11 @@ export class IdleReportsService {
     const withCaptures = episodes.filter((e) => e.captures.length > 0);
     const imageIds = withCaptures
       .slice(0, MAX_EPISODES_WITH_IMAGES)
-      .flatMap((e) => pickImageIndexes(e.captures.length).map((i) => e.captures[i].id));
+      .flatMap((e) => {
+        // Unchanged minutes have no picture - choose first/middle/last among the rest.
+        const withPictures = e.captures.filter((c) => c.summary !== UNCHANGED_SUMMARY);
+        return pickImageIndexes(withPictures.length).map((i) => withPictures[i].id);
+      });
     const images = imageIds.length
       ? await this.prisma.idleCapture.findMany({
           where: { id: { in: imageIds } },
@@ -229,11 +258,12 @@ export class IdleReportsService {
         imagesPruned: false,
         OR: [{ endedAt: { not: null } }, { idleSince: { lt: new Date(now.getTime() - MAX_EPISODE_AGE_MS) } }],
       },
-      select: { id: true, captures: { orderBy: { capturedAt: 'asc' }, select: { id: true } } },
+      select: { id: true, captures: { orderBy: { capturedAt: 'asc' }, select: { id: true, summary: true } } },
       take: 500,
     });
     for (const ep of episodes) {
-      const keep = new Set(pickImageIndexes(ep.captures.length).map((i) => ep.captures[i].id));
+      const withPictures = ep.captures.filter((c) => c.summary !== UNCHANGED_SUMMARY);
+      const keep = new Set(pickImageIndexes(withPictures.length).map((i) => withPictures[i].id));
       const drop = ep.captures.filter((c) => !keep.has(c.id)).map((c) => c.id);
       if (drop.length) {
         await this.prisma.idleCapture.updateMany({ where: { id: { in: drop } }, data: { screenshot: null, camera: null } });

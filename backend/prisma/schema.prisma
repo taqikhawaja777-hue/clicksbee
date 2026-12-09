@@ -895,3 +895,17 @@ model LeadChatProof {
 
   @@index([sheetId])
 }
+
+// Bandwidth meter (BandwidthMeterService): bytes the backend sends out per
+// day and feature (HTTP replies, WebSocket pushes, AI uploads, image writes
+// to the database) - Render bills outgoing bandwidth, Admin watches it in Settings.
+model BandwidthUsage {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  // Asia/Karachi date YYYY-MM-DD
+  date      String
+  key       String
+  bytes     Float    @default(0)
+  updatedAt DateTime @updatedAt
+
+  @@unique([date, key])
+}

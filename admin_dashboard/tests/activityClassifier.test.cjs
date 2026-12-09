@@ -158,3 +158,12 @@ test('spreadsheet windows: Excel, Google Sheets, LibreOffice Calc, WPS - not oth
   assert.equal(c.isSpreadsheetWindow('Untitled 1 - LibreOffice Writer', 'soffice.bin'), false);
   assert.equal(c.isSpreadsheetWindow('Excel formulas tutorial - YouTube - Google Chrome', 'Google Chrome'), false);
 });
+
+test('idle report: same screen (clock ticking) vs a real change', () => {
+  const a = new Uint8Array(576).fill(100);
+  const clock = Uint8Array.from(a); clock[575] = 200; clock[574] = 200; // 2 pixels: the clock
+  const video = Uint8Array.from(a).map((v, i) => (i % 3 === 0 ? 220 : v)); // a third of the screen changed
+  assert.equal(c.isSameScreen(a, clock), true);
+  assert.equal(c.isSameScreen(a, video), false);
+  assert.equal(c.isSameScreen(a, new Uint8Array(0)), false);
+});

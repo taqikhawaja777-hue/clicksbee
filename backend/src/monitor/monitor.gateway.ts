@@ -8,11 +8,16 @@ import {
   OnGatewayDisconnect,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
-import { Logger } from '@nestjs/common';
+import { Logger, Optional } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { can, categoryOf } from '../common/access/access.util';
+import { BandwidthMeterService, payloadBytes } from '../bandwidth/bandwidth-meter.service';
+
+// A presence camera frame is ~320 px wide (10-20 KB); anything far bigger is
+// an old app version - not relayed (outgoing bandwidth).
+const MAX_CAMERA_FRAME_CHARS = 120_000;
 
 @WebSocketGateway({
   cors: {
@@ -31,6 +36,7 @@ export class MonitorGateway implements OnGatewayConnection, OnGatewayDisconnect 
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
     private readonly prisma: PrismaService,
+    @Optional() private readonly meter?: BandwidthMeterService,
   ) {}
 
   /**
@@ -237,30 +243,27 @@ export class MonitorGateway implements OnGatewayConnection, OnGatewayDisconnect 
    * Broadcast real-time employee activity evaluation update to WebSocket clients
    */
   public broadcastEmployeeUpdate(employeeId: string, data: any): void {
+    // Never the screenshot itself: the Live Monitor page shows the summary only.
+    // (Previously the full image went to EVERY connected app, 4 times over -
+    // the main cause of the outgoing-bandwidth bill.)
+    const { imageUrl: _image, imageBase64: _raw, ...rest } = data || {};
     const payload = {
       employeeId,
-      ...data,
-      timestamp: data.timestamp || new Date().toISOString(),
+      ...rest,
+      timestamp: rest.timestamp || new Date().toISOString(),
     };
+    if (!this.server) return;
+    // Only the managers who opened this employee in Live Monitor (manager:subscribe).
+    const room = `employee:${employeeId}`;
+    this.server.to(room).emit(`employee:update:${employeeId}`, payload);
+    this.server.to(room).emit('employee:activity:update', payload);
+    this.meterRoom(room, payload, 2);
+  }
 
-    this.logger.log(`[MonitorGateway] Broadcasting update for employeeId: ${employeeId}`);
-
-    if (this.server) {
-      // 1. Emit to specific employee room (managers who subscribed)
-      this.server.to(`employee:${employeeId}`).emit('employee:activity:update', payload);
-
-      // 2. Emit to specific employee channel (direct listeners)
-      this.server.emit(`employee:update:${employeeId}`, payload);
-
-      // 3. Emit to general live feed channel
-      this.server.emit('live:feed', payload);
-
-      // 4. Emit screenshot-specific event
-      this.server.emit('screenshot:new', payload);
-
-      // 5. Emit legacy channel for backwards compatibility
-      this.server.emit('NEW_SCREENSHOT_EVALUATED', payload);
-    }
+  /** Bandwidth meter: one push x everyone in the room. */
+  private meterRoom(room: string, payload: unknown, times = 1): void {
+    const size = this.server?.sockets?.adapter?.rooms?.get(room)?.size || 0;
+    if (size) this.meter?.add('ws:live-monitor', payloadBytes(payload) * size * times);
   }
 
   /**
@@ -276,8 +279,9 @@ export class MonitorGateway implements OnGatewayConnection, OnGatewayDisconnect 
       timestamp: data.timestamp || new Date().toISOString(),
     };
 
+    // Only managers watching this employee (was: every connected app).
     this.server.to(`employee:${employeeId}`).emit('employee:activity:update', payload);
-    this.server.emit(`employee:update:${employeeId}`, payload);
+    this.server.to(`employee:${employeeId}`).emit(`employee:update:${employeeId}`, payload);
   }
 
   /**
@@ -293,9 +297,9 @@ export class MonitorGateway implements OnGatewayConnection, OnGatewayDisconnect 
       timestamp: new Date().toISOString(),
     };
 
+    // Only managers watching this employee (was: every connected app, twice).
     this.server.to(`employee:${employeeId}`).emit('employee:status:update', payload);
-    this.server.emit(`employee:update:${employeeId}`, payload);
-    this.server.emit('live:feed', payload);
+    this.server.to(`employee:${employeeId}`).emit(`employee:update:${employeeId}`, payload);
   }
 
   /**
@@ -396,12 +400,15 @@ export class MonitorGateway implements OnGatewayConnection, OnGatewayDisconnect 
 
     // PRIVACY & SECURITY: Deliver ONLY to the requesting manager's socket.
     // Never broadcast or persist.
-    this.server.to(data.managerSocketId).emit('presence_camera:frame', {
+    const tooBig = typeof data.frameData === 'string' && data.frameData.length > MAX_CAMERA_FRAME_CHARS;
+    const frame = {
       employeeId: data.employeeId,
       requestId: data.requestId,
-      status: data.status,
-      frameData: data.frameData,
-      error: data.error,
-    });
+      status: tooBig ? 'error' : data.status,
+      frameData: tooBig ? undefined : data.frameData,
+      error: tooBig ? 'Camera picture too large - update WorkTrackPro on this PC' : data.error,
+    };
+    this.server.to(data.managerSocketId).emit('presence_camera:frame', frame);
+    this.meter?.add('ws:camera', payloadBytes(frame));
   }
 }

@@ -1,6 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { VisionAnalysisResult } from './groq-vision.service';
+import { BandwidthMeterService } from '../bandwidth/bandwidth-meter.service';
 
 export type { VisionAnalysisResult };
 
@@ -20,7 +21,10 @@ export class GeminiVisionService {
   private readonly apiKey?: string;
   private readonly visionModel: string;
 
-  constructor(private readonly configService: ConfigService) {
+  constructor(
+    private readonly configService: ConfigService,
+    @Optional() private readonly meter?: BandwidthMeterService,
+  ) {
     this.apiKey = this.configService.get<string>('GEMINI_API_KEY');
     if (!this.apiKey) {
       this.logger.warn('Gemini vision analysis is disabled because GEMINI_API_KEY is not configured');
@@ -90,6 +94,8 @@ export class GeminiVisionService {
       const mimeMatch = imageBase64.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
       const mimeType = mimeMatch ? mimeMatch[1] : 'image/png';
 
+      // Uploading the image to Google is outgoing bandwidth too.
+      this.meter?.add('ai:gemini', rawBase64.length + promptText.length);
       const response = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${this.visionModel}:generateContent?key=${this.apiKey}`,
         {

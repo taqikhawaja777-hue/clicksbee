@@ -4,6 +4,7 @@ import { mongoTrackingApiService, Employee } from './src/services/mongoTrackingA
 import { apiService } from './src/services/api.service';
 import { UnproductiveAppsSettings } from './UnproductiveAppsSettings';
 import { SpreadsheetLimitSettings } from './SpreadsheetLimitSettings';
+import { BandwidthUsageSettings } from './BandwidthUsageSettings';
 
 export const ManagerSettingsView: React.FC = () => {
   const [screenshotInterval, setScreenshotInterval] = useState<number>(10);
@@ -379,6 +380,7 @@ export const ManagerSettingsView: React.FC = () => {
 
       <UnproductiveAppsSettings />
       <SpreadsheetLimitSettings />
+      <BandwidthUsageSettings />
 
       {/* Camera Presence Monitoring — real backend-backed toggles, saved
           immediately on change (unlike the mock fields in the form above) */}

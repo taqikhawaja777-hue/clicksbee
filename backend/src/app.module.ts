@@ -32,6 +32,7 @@ import { MonitorModule } from './monitor/monitor.module';
 import { AccessControlModule } from './access-control/access-control.module';
 import { IdleReportsModule } from './idle-reports/idle-reports.module';
 import { LeadSheetsModule } from './lead-sheets/lead-sheets.module';
+import { BandwidthModule } from './bandwidth/bandwidth.module';
 import { AiAnalyticsController } from './controllers/aiAnalyticsController';
 import { HealthController } from './health.controller';
 
@@ -77,6 +78,7 @@ import { HealthController } from './health.controller';
     AccessControlModule,
     IdleReportsModule,
     LeadSheetsModule,
+    BandwidthModule,
     ConsentModule,
     MonitorModule,
   ],

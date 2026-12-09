@@ -6,8 +6,9 @@
  * Signup categories:
  *   Employee  - sales employees (EMPLOYEE): unchanged from before.
  *   Office    - SM, TEAM_LEAD, BACK_OFFICE, VALIDATOR, CLOSER (key-protected).
- *   Manager   - ADMIN (= Boss, full access) and HR (key-protected; only HR can
- *               be self-created - Admin is granted by an existing Admin).
+ *   Manager   - ADMIN (= Boss) and HR - the same full rights (isAdminLike):
+ *               HR can be self-created with the Manager key; Admin is granted
+ *               by an existing Admin/HR.
  */
 
 export const CATEGORIES = [
@@ -29,7 +30,14 @@ export const AUTO_TRACKED_CATEGORIES: Category[] = ['TEAM_LEAD', 'BACK_OFFICE', 
  * No check-in / check-out and no duty hours: attendance is recorded
  * automatically when they sign in, at any time of day.
  */
-export const FLEXIBLE_HOURS_CATEGORIES: Category[] = ['BACK_OFFICE', 'VALIDATOR'];
+export const FLEXIBLE_HOURS_CATEGORIES: Category[] = ['BACK_OFFICE', 'VALIDATOR', 'CLOSER'];
+
+/** Admin/Boss and HR are the same role: every Admin right applies to HR too. */
+export const ADMIN_LIKE_CATEGORIES: Category[] = ['ADMIN', 'HR'];
+
+export function isAdminLike(user: Pick<AccessUser, 'role' | 'designation' | 'officeCategory'>): boolean {
+  return ADMIN_LIKE_CATEGORIES.includes(categoryOf(user));
+}
 
 export function hasFlexibleHours(user: Pick<AccessUser, 'role' | 'designation' | 'officeCategory'>): boolean {
   return FLEXIBLE_HOURS_CATEGORIES.includes(categoryOf(user));
@@ -129,7 +137,9 @@ export type Permission =
   /** Attendance report. */
   | 'attendance.reports'
   /** Organization settings (screenshot destination, camera, unproductive apps). */
-  | 'org.settings';
+  | 'org.settings'
+  /** Download / export / print spreadsheets - nobody else can. */
+  | 'sheets.download';
 
 const MATRIX: Record<Permission, Category[]> = {
   'screenshots.view': ['ADMIN'],
@@ -147,16 +157,21 @@ const MATRIX: Record<Permission, Category[]> = {
   'loginRecords.view': ['ADMIN', 'HR', 'SM'],
   'attendance.reports': ['ADMIN', 'HR', 'SM'],
   'org.settings': ['ADMIN'],
+  'sheets.download': ['ADMIN'],
 };
 
+/** HR holds every permission Admin holds (same role). */
+const holds = (permission: Permission, category: Category) =>
+  MATRIX[permission].includes(category) || (category === 'HR' && MATRIX[permission].includes('ADMIN'));
+
 export function can(user: Pick<AccessUser, 'role' | 'designation' | 'officeCategory'>, permission: Permission): boolean {
-  return MATRIX[permission].includes(categoryOf(user));
+  return holds(permission, categoryOf(user));
 }
 
 /** Every permission a user has - sent to the desktop app to build the menu. */
 export function permissionsOf(user: Pick<AccessUser, 'role' | 'designation' | 'officeCategory'>): Permission[] {
   const category = categoryOf(user);
-  return (Object.keys(MATRIX) as Permission[]).filter((p) => MATRIX[p].includes(category));
+  return (Object.keys(MATRIX) as Permission[]).filter((p) => holds(p, category));
 }
 
 export interface AccessTarget {
@@ -180,7 +195,7 @@ export function isOwnAgent(viewer: Pick<AccessUser, 'id'>, target: Pick<AccessTa
  */
 export function canViewActivityLog(viewer: AccessUser, target: AccessTarget): boolean {
   const viewerCategory = categoryOf(viewer);
-  if (viewerCategory === 'ADMIN') return true;
+  if (isAdminLike(viewer)) return true;
   const targetCategory = categoryOf(target);
   if (viewerCategory === 'SM') return targetCategory === 'TEAM_LEAD' || targetCategory === 'CLOSER';
   if (viewerCategory === 'TEAM_LEAD') return isOwnAgent(viewer, target);

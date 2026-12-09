@@ -1,6 +1,6 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
-import { IsIn, IsISO8601, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsBoolean, IsIn, IsISO8601, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard, RequirePermission } from '../common/access/permissions.guard';
 import { CAMERA_STATUSES, CameraStatus, IdleReportsService } from './idle-reports.service';
@@ -14,8 +14,16 @@ export class IdleCaptureDto {
   @ApiPropertyOptional() @IsOptional() @IsISO8601()
   capturedAt?: string;
 
-  @ApiProperty({ description: 'JPEG data URL (up to 600 KB) kept for the report and summarised by AI' }) @IsString() @IsNotEmpty() @MaxLength(820_000)
-  screenshot: string;
+  @ApiPropertyOptional({ description: 'JPEG data URL (up to 600 KB) kept for the report; left out when unchanged' })
+  @IsOptional() @IsString() @IsNotEmpty() @MaxLength(820_000)
+  screenshot?: string;
+
+  @ApiPropertyOptional({ description: 'Smaller JPEG data URL the AI reads (not stored)' }) @IsOptional() @IsString() @MaxLength(345_000)
+  analysisImage?: string;
+
+  @ApiPropertyOptional({ description: 'Screen looks the same as the previous capture: no picture, no AI call' })
+  @IsOptional() @IsBoolean()
+  unchanged?: boolean;
 
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(220_000)
   camera?: string;

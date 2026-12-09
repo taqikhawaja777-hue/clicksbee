@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useEmployee } from './EmployeeContext';
 import { Download, Image as ImageIcon, MapPin, Plus, Save, Send, Sheet, Trash2, X } from 'lucide-react';
 import {
   apiService,
@@ -249,14 +250,27 @@ const LeadSheetEditor: React.FC<{ sheetId: string; onClose: () => void }> = ({ s
       .catch((err) => setMessage({ ok: false, text: apiErrorMessage(err, 'Could not open the sheet.') }));
   }, [sheetId]);
 
-  // No printing of customer data from this window.
+  // No printing of customer data from this window (only HR / Admin, who can download).
+  const canDownload = !!sheet?.canDownload;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') e.preventDefault();
+      if (!canDownload && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') e.preventDefault();
     };
     document.addEventListener('keydown', onKey, true);
     return () => document.removeEventListener('keydown', onKey, true);
-  }, []);
+  }, [canDownload]);
+
+  // Sales employees may copy only the Contact column; every other role copies freely.
+  const { user: viewer } = useEmployee();
+  const isSalesEmployee = (viewer.category ?? (viewer.role === 'EMPLOYEE' ? 'EMPLOYEE' : undefined)) === 'EMPLOYEE';
+  const onCopy = (e: React.ClipboardEvent) => {
+    if (!isSalesEmployee || canDownload) return;
+    const field = (e.target as HTMLElement).closest?.('[data-field]')?.getAttribute('data-field');
+    if (field !== 'contact') {
+      e.preventDefault();
+      setMessage({ ok: false, text: 'Only the Contact number can be copied.' });
+    }
+  };
 
   const setCell = (ri: number, field: LeadField, value: string) => {
     setRows((prev) => prev.map((r, i) => (i === ri ? { ...r, [field]: value } : r)));
@@ -500,7 +514,7 @@ const LeadSheetEditor: React.FC<{ sheetId: string; onClose: () => void }> = ({ s
           {!sheet ? (
             <p className="text-xs text-slate-400">Loading…</p>
           ) : (
-            <table className="min-w-full text-xs border-separate border-spacing-0">
+            <table className="min-w-full text-xs border-separate border-spacing-0" onCopy={onCopy} onCut={onCopy}>
               <thead className="sticky top-0 z-10">
                 <tr>
                   <th className="bg-slate-100 dark:bg-slate-800 px-2 py-2 text-slate-400 border-b border-r border-slate-200 dark:border-slate-700 w-10">#</th>
@@ -530,7 +544,7 @@ const LeadSheetEditor: React.FC<{ sheetId: string; onClose: () => void }> = ({ s
                   <tr key={row.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                     <td className="px-2 py-1.5 text-center text-slate-400 border-b border-r border-slate-100 dark:border-slate-800">{ri + 1}</td>
                     {COLUMNS.map((col) => (
-                      <td key={col.field} className="px-1.5 py-1 border-b border-r border-slate-100 dark:border-slate-800 align-top">
+                      <td key={col.field} data-field={col.field} className="px-1.5 py-1 border-b border-r border-slate-100 dark:border-slate-800 align-top">
                         {col.field === 'address' && !editable ? (
                           <AddressCell value={row.address} />
                         ) : editable ? (

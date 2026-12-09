@@ -192,7 +192,7 @@ describe('MonitorGateway access', () => {
   }
 
   it('SM (and a legacy SM account with stored role ADMIN) cannot start Live Monitor or open the camera', async () => {
-    for (const who of ['sm', 'legacySmAdmin', 'hr']) {
+    for (const who of ['sm', 'legacySmAdmin']) {
       const { gateway, emitted } = setup();
       const { client, clientEmits } = await connect(gateway, who);
       gateway.handleManagerSubscribe({ employeeId: 'emp1' }, client);
@@ -201,6 +201,13 @@ describe('MonitorGateway access', () => {
       expect(emitted.filter((e) => /live_monitor|request_camera_frame/.test(e.event))).toEqual([]);
       expect(clientEmits.map((e) => e.payload.status || e.event)).toEqual(['manager:unauthorized', 'manager:unauthorized', 'unauthorized']);
     }
+  });
+
+  it('HR (same role as Admin) can start Live Monitor', async () => {
+    const { gateway, emitted } = setup();
+    const { client } = await connect(gateway, 'hr');
+    gateway.handleManagerSubscribe({ employeeId: 'emp1' }, client);
+    expect(emitted.some((e) => e.event === 'live_monitor:start')).toBe(true);
   });
 
   it('Admin can start Live Monitor and request the camera', async () => {

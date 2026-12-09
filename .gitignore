@@ -15,6 +15,7 @@ dist/
 dist-electron/
 release/
 admin_dashboard/release*/
+admin_dashboard/release-*.zip
 admin_dashboard/dist-installer*/
 admin_dashboard/.electron-dist/
 .vite/
