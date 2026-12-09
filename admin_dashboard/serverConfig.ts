@@ -15,7 +15,9 @@
  */
 const isDev = process.env.NODE_ENV === 'development';
 
-export const BACKEND_URL = isDev ? 'http://localhost:3000' : 'https://clicksbee-backend.onrender.com';
+export const BACKEND_URL = isDev
+  ? 'http://localhost:3000'
+  : 'https://clicksbee-backend-production.up.railway.app';
 export const PRODUCTIVITY_SERVICE_URL = isDev
   ? 'http://localhost:8000'
-  : 'https://clicksbee-productivity.onrender.com';
+  : 'https://clicksbee-productivity-production.up.railway.app';
