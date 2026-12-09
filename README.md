@@ -49,6 +49,30 @@ To launch the full stack (NestJS API + MongoDB + Redis) with Docker Compose:
 docker-compose up -d --build
 ```
 
+## Railway deployment
+
+This repository contains two independent backend services. Create one Railway
+service for each directory; do not deploy the repository root as a single
+service.
+
+| Railway service | Root directory | Healthcheck |
+| --- | --- | --- |
+| `clicksbee-backend` | `/backend` | `/health` |
+| `clicksbee-productivity` | `/productivity_service` | `/health` |
+
+Both directories include a `railway.json` that selects their Dockerfile,
+restarts a failed process, and waits for `/health` before activating a
+deployment. Railway supplies `PORT` automatically.
+
+Set secrets in Railway **Variables** (never commit `.env` files):
+
+- `clicksbee-backend`: `DATABASE_URL`, `JWT_SECRET`, and
+  `JWT_REFRESH_SECRET` are required. Copy the remaining non-empty values from
+  `backend/.env` if the deployed features use them.
+- `clicksbee-productivity`: `SUPABASE_URL` and `SUPABASE_KEY` are required.
+  Set `NOTIFICATIONS_BACKEND_URL` to the public URL of `clicksbee-backend` so
+  productivity events can reach the notification bridge.
+
 ---
 
 ## 🔐 Role-Based Access Control (RBAC) Hierarchy
