@@ -214,10 +214,10 @@ export const AdminDashboard: React.FC = () => {
       .catch(() => undefined);
   }, [isAuthenticated, user.id, user.category]);
 
-  // Back Office / Validator: no check-in - attendance is recorded automatically
+  // Back Office / Validator / Closer: no check-in - attendance is recorded automatically
   // when they sign in, at any hour (the server allows it for them only).
   useEffect(() => {
-    if (!isAuthenticated || (user.category !== 'BACK_OFFICE' && user.category !== 'VALIDATOR')) return;
+    if (!isAuthenticated || (user.category !== 'BACK_OFFICE' && user.category !== 'VALIDATOR' && user.category !== 'CLOSER')) return;
     apiService
       .post('/attendance/clock-in', {})
       .catch(() => undefined); // already present today

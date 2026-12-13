@@ -19,6 +19,7 @@ import {
 import {
   apiService,
   apiErrorMessage,
+  isSalesEmployeeViewer,
   TaskSheetChanges,
   TaskSheetData,
   TaskSheetSummary,
@@ -181,7 +182,7 @@ export const TaskSheetWorkspace: React.FC<{
   // Copy limits (phone numbers only) apply to sales employees only; every other
   // role may copy and paste. Download / print stay HR / Admin only (canDownload).
   const { user: viewer } = useEmployee();
-  const isSalesEmployee = (viewer.category ?? (viewer.role === 'EMPLOYEE' ? 'EMPLOYEE' : undefined)) === 'EMPLOYEE';
+  const isSalesEmployee = isSalesEmployeeViewer(viewer);
   const isProtected = !!data && !data.canDownload && isSalesEmployee;
   const blockPrint = !!data && !data.canDownload;
   const dirtyCount = Object.keys(edits).length;
@@ -304,13 +305,16 @@ export const TaskSheetWorkspace: React.FC<{
         e.preventDefault();
         return;
       }
-      if (!isProtected) return;
       if (isTextEntry(document.activeElement)) return;
-      if (key === 'a' || key === 'x') {
-        e.preventDefault();
-      } else if (key === 'c') {
+      if (key === 'c') {
+        if (!isProtected && window.getSelection()?.toString()) return;
         e.preventDefault();
         if (selected && sheet) copyValue(sheet.rows[selected.r]?.[selected.c] ?? '', selected.c);
+        return;
+      }
+      if (!isProtected) return;
+      if (key === 'a' || key === 'x') {
+        e.preventDefault();
       }
     };
     const blockClipboard = (e: ClipboardEvent) => {
@@ -419,7 +423,9 @@ export const TaskSheetWorkspace: React.FC<{
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-stretch justify-center p-4 font-sans">
       <div
-        className="w-full max-w-[1400px] bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200/80 dark:border-slate-800 flex flex-col overflow-hidden"
+        className={`w-full max-w-[1400px] bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200/80 dark:border-slate-800 flex flex-col overflow-hidden ${
+          isProtected ? '' : 'select-text'
+        }`}
         onContextMenu={isProtected ? (e) => !isTextEntry(e.target) && e.preventDefault() : undefined}
         onDragStart={isProtected ? (e) => e.preventDefault() : undefined}
       >
@@ -639,7 +645,7 @@ export const TaskSheetWorkspace: React.FC<{
                       className="bg-slate-100 dark:bg-slate-800 px-3 py-2 text-left text-slate-600 dark:text-slate-300 font-bold whitespace-nowrap border-b border-r border-slate-200 dark:border-slate-700 select-none"
                     >
                       <span className="inline-flex items-center gap-1">
-                        {isProtected && copyableColumns.has(c) ? (
+                        {!isProtected || copyableColumns.has(c) ? (
                           <Copy className="w-3 h-3 text-indigo-500" />
                         ) : (
                           <Lock className="w-3 h-3 text-slate-400" />
@@ -693,7 +699,7 @@ export const TaskSheetWorkspace: React.FC<{
                           >
                             <div className="group flex items-center gap-1.5">
                               <span className="truncate">{cell}</span>
-                              {isProtected && copyable && (
+                              {copyable && (
                                 <button
                                   type="button"
                                   onClick={(e) => {
@@ -701,7 +707,7 @@ export const TaskSheetWorkspace: React.FC<{
                                     copyValue(cell, c);
                                   }}
                                   className="shrink-0 p-0.5 rounded text-slate-300 hover:text-indigo-600 group-hover:text-slate-400 cursor-pointer"
-                                  title="Copy phone number"
+                                  title={isProtected ? 'Copy phone number' : 'Copy cell'}
                                 >
                                   <Copy className="w-3 h-3" />
                                 </button>

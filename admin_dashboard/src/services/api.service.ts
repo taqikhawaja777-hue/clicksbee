@@ -90,7 +90,17 @@ export type Permission =
   | 'activityLogs.view'
   | 'loginRecords.view'
   | 'attendance.reports'
-  | 'org.settings';
+  | 'org.settings'
+  | 'sheets.download';
+
+/** Matches backend categoryOf() so Office accounts aren't misclassified before refreshProfile() finishes. */
+export function isSalesEmployeeViewer(user: { role?: string; designation?: string | null; category?: Category }): boolean {
+  if (user.category) return user.category === 'EMPLOYEE';
+  const designation = (user.designation || '').trim().toLowerCase();
+  if (designation === 'hr' || designation === 'sm' || designation === 'team lead') return false;
+  if (designation === 'closer' || designation === 'back office' || designation === 'validator') return false;
+  return user.role === 'EMPLOYEE';
+}
 
 export const CATEGORY_LABELS: Record<Category, string> = {
   ADMIN: 'Admin / Boss',

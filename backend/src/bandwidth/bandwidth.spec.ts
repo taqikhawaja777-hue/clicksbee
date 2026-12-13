@@ -35,13 +35,14 @@ describe('Bandwidth savings', () => {
     expect(gateway.broadcastEmployeeUpdate).not.toHaveBeenCalled();
   });
 
-  it('Live Monitor never echoes the screenshot back and does not save it by default', async () => {
+  it('Live Monitor never echoes the screenshot back and caches the latest summary in memory', async () => {
     const { service, gateway, prisma } = monitorSetup();
     const res = await service.analyzeScreenshot({ employeeId: 'u1', imageBase64: IMAGE });
     expect(res.success).toBe(true);
     expect(res.data).not.toHaveProperty('imageUrl');
     expect(gateway.broadcastEmployeeUpdate.mock.calls[0][1]).not.toHaveProperty('imageUrl');
     expect(prisma.screenshot.create).not.toHaveBeenCalled();
+    expect(service.getLatestLiveAnalysis('u1')).toMatchObject({ summary: 'CRM open', analysisAvailable: true });
   });
 
   it('live results go only to the managers watching that employee, never to every app', () => {

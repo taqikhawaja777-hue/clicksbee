@@ -122,10 +122,25 @@ const CameraPreviewCard: React.FC<{
       setStatusText(`Connecting to ${employeeName}'s camera…`);
 
       let gotResponse = false;
+      let timeout: ReturnType<typeof setTimeout> | null = null;
+      const armTimeout = () => {
+        if (timeout) clearTimeout(timeout);
+        timeout = setTimeout(() => {
+          if (!cancelled && !gotResponse) {
+            setErrorMsg('Employee camera response timed out');
+          }
+        }, 10000);
+      };
+      const requestFrame = () => {
+        if (cancelled) return;
+        socketService.emit('manager:request_presence_camera', { employeeId });
+        if (!gotResponse) armTimeout();
+      };
+
       const handleRemoteFrame = (data: any) => {
         if (cancelled || data?.employeeId !== employeeId) return;
         gotResponse = true;
-        clearTimeout(timeout);
+        if (timeout) clearTimeout(timeout);
 
         if (data.status === 'active' && data.frameData) {
           setRemoteFrame(data.frameData);
@@ -154,31 +169,38 @@ const CameraPreviewCard: React.FC<{
         }
       };
 
+      const handleSocketConnect = () => {
+        requestFrame();
+      };
+      const handleVisibilityChange = () => {
+        if (document.visibilityState === 'visible') {
+          requestFrame();
+        }
+      };
+
       socketService.on('presence_camera:frame', handleRemoteFrame);
+      socketService.on('connect', handleSocketConnect);
+      document.addEventListener('visibilitychange', handleVisibilityChange);
 
       // Send initial request
-      socketService.emit('manager:request_presence_camera', { employeeId });
+      requestFrame();
 
       // Refresh every 30 seconds while the card is on screen - each frame is
       // relayed through the backend (billed outgoing bandwidth); skipped while
       // the app is minimised or behind other windows.
       const interval = setInterval(() => {
         if (!cancelled && document.visibilityState === 'visible') {
-          socketService.emit('manager:request_presence_camera', { employeeId });
+          requestFrame();
         }
       }, CAMERA_REFRESH_MS);
-
-      const timeout = setTimeout(() => {
-        if (!cancelled && !gotResponse) {
-          setErrorMsg('Employee camera response timed out');
-        }
-      }, 10000);
 
       return () => {
         cancelled = true;
         clearInterval(interval);
-        clearTimeout(timeout);
+        if (timeout) clearTimeout(timeout);
         socketService.off('presence_camera:frame', handleRemoteFrame);
+        socketService.off('connect', handleSocketConnect);
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
       };
     }
   }, [isOwnCard, employeeId, employeeName]);

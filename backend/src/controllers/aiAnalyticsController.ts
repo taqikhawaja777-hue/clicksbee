@@ -4,12 +4,14 @@ import {
   Param,
   Query,
   NotFoundException,
+  Optional,
   UseGuards,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { PrismaService } from '../prisma/prisma.service';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard, RequirePermission } from '../common/access/permissions.guard';
+import { MonitorService } from '../monitor/monitor.service';
 
 // Live Monitor's AI screen summary (includes the latest screen capture) -
 // Admin/Boss only, like screenshots. Previously reachable without a login.
@@ -19,7 +21,10 @@ import { PermissionsGuard, RequirePermission } from '../common/access/permission
 @RequirePermission('liveMonitor.view')
 @Controller('analytics')
 export class AiAnalyticsController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly monitorService?: MonitorService,
+  ) {}
 
   @ApiOperation({ summary: 'Get live employee summary by Query userId' })
   @Get('live-summary')
@@ -156,7 +161,11 @@ export class AiAnalyticsController {
     });
 
     const latestShot = recentScreenshots[0];
-    const hasAnalysis = !!latestShot?.aiSummary;
+    const liveAnalysis = this.monitorService?.getLatestLiveAnalysis?.(userId) || null;
+    const liveTime = liveAnalysis?.timestamp ? new Date(liveAnalysis.timestamp).getTime() : 0;
+    const shotTime = latestShot?.capturedAt ? new Date(latestShot.capturedAt).getTime() : 0;
+    const useLive = !!liveAnalysis && (!latestShot?.aiSummary || liveTime >= shotTime);
+    const hasAnalysis = useLive || !!latestShot?.aiSummary;
 
     let consecutiveDistractions = 0;
     for (const shot of recentScreenshots) {
@@ -175,7 +184,17 @@ export class AiAnalyticsController {
     // actually been evaluated.
     let productivityStatus: 'ON_TRACK' | 'BEHIND_SCHEDULE' | 'DISTRACTED' | 'IDLE' = 'IDLE';
 
-    if (hasAnalysis) {
+    if (useLive && liveAnalysis) {
+      if (liveAnalysis.taskRelevance === 'No' || liveAnalysis.status === 'OFF TASK') {
+        productivityStatus = 'DISTRACTED';
+      } else if (liveAnalysis.status === 'IDLE') {
+        productivityStatus = 'IDLE';
+      } else if (estMins != null && elapsedMins != null && elapsedMins > estMins) {
+        productivityStatus = 'BEHIND_SCHEDULE';
+      } else {
+        productivityStatus = 'ON_TRACK';
+      }
+    } else if (hasAnalysis) {
       if (latestShot?.isTaskRelevant === false || latestShot?.status === 'DISTRACTED') {
         productivityStatus = 'DISTRACTED';
       } else if (latestShot?.status === 'IDLE') {
@@ -187,15 +206,23 @@ export class AiAnalyticsController {
       }
     }
 
-    const latestProgress = hasAnalysis ? (latestShot.progressPercentage ?? null) : null;
-    const latestSummary = hasAnalysis
+    const latestProgress = useLive && liveAnalysis
+      ? (typeof liveAnalysis.confidenceScore === 'number' ? liveAnalysis.confidenceScore : null)
+      : hasAnalysis
+      ? (latestShot.progressPercentage ?? null)
+      : null;
+    const latestSummary = useLive && liveAnalysis
+      ? liveAnalysis.summary
+      : hasAnalysis
       ? latestShot.aiSummary
       : 'No AI vision analysis available yet - waiting for the next screenshot to be evaluated.';
 
     // AI Confidence Score is only meaningful once a real analysis exists -
     // no fabricated 94% for someone who's never been evaluated.
     let confidenceScore: number | null = null;
-    if (hasAnalysis) {
+    if (useLive && liveAnalysis && typeof liveAnalysis.confidenceScore === 'number') {
+      confidenceScore = liveAnalysis.confidenceScore;
+    } else if (hasAnalysis) {
       confidenceScore = 94;
       if (productivityStatus === 'BEHIND_SCHEDULE') confidenceScore = 78;
       if (productivityStatus === 'DISTRACTED') confidenceScore = 65;
@@ -222,9 +249,15 @@ export class AiAnalyticsController {
         aiSummary: latestSummary,
         progressPercentage: latestProgress,
         status: productivityStatus,
-        isTaskRelevant: hasAnalysis ? (latestShot.isTaskRelevant ?? true) : null,
-        capturedAt: latestShot?.capturedAt || null,
+        isTaskRelevant: useLive && liveAnalysis
+          ? liveAnalysis.taskRelevance !== 'No'
+          : hasAnalysis
+          ? (latestShot.isTaskRelevant ?? true)
+          : null,
+        capturedAt: useLive && liveAnalysis ? liveAnalysis.timestamp : latestShot?.capturedAt || null,
         imageUrl: latestShot?.fileUrl || null,
+        activeWindow: useLive && liveAnalysis ? liveAnalysis.activeWindow : undefined,
+        detectedApps: useLive && liveAnalysis ? liveAnalysis.detectedApps : undefined,
       },
       productivityStatus,
       consecutiveDistractionsCount: consecutiveDistractions,

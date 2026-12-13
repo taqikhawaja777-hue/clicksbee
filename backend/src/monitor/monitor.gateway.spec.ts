@@ -228,4 +228,41 @@ describe('MonitorGateway access', () => {
     expect((await connect(gateway, 'sm')).rooms).not.toContain('admin_org_org');
     expect((await connect(gateway, 'legacySmAdmin')).rooms).not.toContain('admin_org_org');
   });
+
+  it('waits for handleConnection DB lookup before rejecting early subscribe/camera events', async () => {
+    let resolveLookup!: (u: any) => void;
+    const emitted: { room: string | null; event: string }[] = [];
+    const server: any = {
+      to: (room: string) => ({ emit: (event: string) => emitted.push({ room, event }) }),
+      emit: (event: string) => emitted.push({ room: null, event }),
+      sockets: { adapter: { rooms: new Map([['user_emp1', new Set(['sock-emp1'])]]) } },
+    };
+    const gateway = new MonitorGateway(
+      { verify: () => ({ sub: 'admin', email: 'admin@x', role: 'ADMIN', organizationId: 'org' }) } as any,
+      { get: () => 'secret' } as any,
+      { user: { findUnique: () => new Promise((r) => { resolveLookup = r; }) } } as any,
+    );
+    gateway.server = server;
+
+    const clientEmits: { event: string; payload: any }[] = [];
+    const client: any = {
+      id: 'sock-admin-race',
+      handshake: { auth: { token: 'admin' }, headers: {} },
+      data: {},
+      join: jest.fn(),
+      emit: (event: string, payload: any) => clientEmits.push({ event, payload }),
+    };
+
+    const connPromise = gateway.handleConnection(client);
+    const subPromise = gateway.handleManagerSubscribe({ employeeId: 'emp1' }, client);
+    const camPromise = gateway.handleManagerRequestPresenceCamera({ employeeId: 'emp1' }, client);
+
+    resolveLookup(accounts.admin);
+    await Promise.all([connPromise, subPromise, camPromise]);
+
+    expect(clientEmits.some((e) => e.event === 'manager:unauthorized')).toBe(false);
+    expect(clientEmits.some((e) => e.payload?.status === 'unauthorized')).toBe(false);
+    expect(emitted.some((e) => e.event === 'live_monitor:start')).toBe(true);
+    expect(emitted.some((e) => e.event === 'employee:request_camera_frame')).toBe(true);
+  });
 });

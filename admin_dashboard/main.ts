@@ -333,9 +333,9 @@ app.whenReady().then(() => {
     idleTimeTracker.setFlexibleHours(!!s.category && ['BACK_OFFICE', 'VALIDATOR', 'CLOSER'].includes(s.category));
     // The CRM window shows black in screenshots / screen recordings for everyone
     // except Admin/HR (the only role allowed to take spreadsheets out of the CRM).
-    const adminLike = s.category === 'ADMIN' || s.category === 'HR';
+    const protect = !!s.userId && s.category !== 'ADMIN' && s.category !== 'HR';
     BrowserWindow.getAllWindows().forEach((w) => {
-      if (!w.isDestroyed() && !w.webContents.isOffscreen()) w.setContentProtection(!adminLike);
+      if (!w.isDestroyed() && !w.webContents.isOffscreen()) w.setContentProtection(protect);
     });
     if (s.userId && s.category && AUTO_TRACKED_CATEGORIES.includes(s.category)) {
       appUsageLogger.start(s.userId, BACKEND_URL);

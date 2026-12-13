@@ -15,9 +15,9 @@ import { PrismaService } from '../prisma/prisma.service';
 import { can, categoryOf } from '../common/access/access.util';
 import { BandwidthMeterService, payloadBytes } from '../bandwidth/bandwidth-meter.service';
 
-// A presence camera frame is ~320 px wide (10-20 KB); anything far bigger is
-// an old app version - not relayed (outgoing bandwidth).
-const MAX_CAMERA_FRAME_CHARS = 120_000;
+// A presence camera frame is ~320 px wide (10-20 KB), while legacy desktop
+// builds (640x480 JPEG) can reach ~150-300 KB; cap only multi-MB abuse.
+const MAX_CAMERA_FRAME_CHARS = 600_000;
 
 @WebSocketGateway({
   cors: {
@@ -50,8 +50,18 @@ export class MonitorGateway implements OnGatewayConnection, OnGatewayDisconnect 
    * /live namespace's gateway does - that fallback would let any socket
    * with a broken token read every organization's admin notifications.
    */
-  async handleConnection(client: Socket) {
+  handleConnection(client: Socket): Promise<void> {
     this.logger.log(`[MonitorGateway] Client connected: ${client.id}`);
+    if (!client.data) client.data = {};
+    // Events like manager:subscribe / manager:request_presence_camera can arrive
+    // right on Socket.IO connect before the async DB lookup completes; await this
+    // promise in handlers so authenticated clients are never rejected mid-handshake.
+    const ready = this.authenticateClient(client);
+    client.data.authReady = ready;
+    return ready;
+  }
+
+  private async authenticateClient(client: Socket): Promise<void> {
     try {
       const authHeader = client.handshake.headers?.authorization;
       const token = client.handshake.auth?.token || (typeof authHeader === 'string' ? authHeader.split(' ')[1] : undefined);
@@ -89,6 +99,8 @@ export class MonitorGateway implements OnGatewayConnection, OnGatewayDisconnect 
     } catch (e) {
       client.data.user = null;
       this.logger.warn(`[MonitorGateway] Socket ${client.id} sent an invalid/expired token - connecting unauthenticated`);
+    } finally {
+      if (client.data) delete client.data.authReady;
     }
   }
 
@@ -127,10 +139,11 @@ export class MonitorGateway implements OnGatewayConnection, OnGatewayDisconnect 
    * Manager subscribes to a specific employee's live feed
    */
   @SubscribeMessage('manager:subscribe')
-  handleManagerSubscribe(
+  async handleManagerSubscribe(
     @MessageBody() data: { employeeId: string },
     @ConnectedSocket() client: Socket,
-  ): void {
+  ): Promise<void> {
+    if (client.data?.authReady) await client.data.authReady;
     const { employeeId } = data || ({} as { employeeId: string });
     if (!employeeId) return;
     // Starting Live Monitor makes the employee's PC capture its screen - Admin/Boss only.
@@ -162,10 +175,11 @@ export class MonitorGateway implements OnGatewayConnection, OnGatewayDisconnect 
    * Manager requests on-demand immediate capture for employee
    */
   @SubscribeMessage('manager:request_capture')
-  handleManagerRequestCapture(
+  async handleManagerRequestCapture(
     @MessageBody() data: { employeeId: string },
     @ConnectedSocket() client: Socket,
-  ): void {
+  ): Promise<void> {
+    if (client.data?.authReady) await client.data.authReady;
     const { employeeId } = data || ({} as { employeeId: string });
     if (!employeeId) return;
     if (!this.allowed(client, 'liveMonitor.view')) {
@@ -333,10 +347,11 @@ export class MonitorGateway implements OnGatewayConnection, OnGatewayDisconnect 
    * Manager requests remote camera frame for presence verification of an employee
    */
   @SubscribeMessage('manager:request_presence_camera')
-  handleManagerRequestPresenceCamera(
+  async handleManagerRequestPresenceCamera(
     @MessageBody() data: { employeeId: string; requestId?: string },
     @ConnectedSocket() client: Socket,
-  ): void {
+  ): Promise<void> {
+    if (client.data?.authReady) await client.data.authReady;
     const { employeeId, requestId = Math.random().toString(36).substring(2, 9) } = data || {};
     if (!employeeId) return;
 

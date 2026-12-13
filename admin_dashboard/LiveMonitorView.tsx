@@ -48,7 +48,7 @@ interface AiSummaryData {
 }
 
 export const LiveMonitorView: React.FC = () => {
-  const { screenshots: contextScreenshots } = useEmployee();
+  const { user, screenshots: contextScreenshots } = useEmployee();
   const [aiSummary, setAiSummary] = useState<AiSummaryData | null>(null);
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null);
   const [liveElapsedSeconds, setLiveElapsedSeconds] = useState<number>(2700);
@@ -80,15 +80,32 @@ export const LiveMonitorView: React.FC = () => {
   const fetchAiSummary = async (userId: string = 'emp-101') => {
     if (!userId) return;
     try {
+      const mergeSummary = (incoming: AiSummaryData) => {
+        setAiSummary((prev) => {
+          if (
+            prev &&
+            prev.userId === incoming.userId &&
+            prev.hasAnalysis &&
+            !incoming.hasAnalysis
+          ) {
+            return {
+              ...incoming,
+              hasAnalysis: prev.hasAnalysis,
+              productivityStatus: prev.productivityStatus,
+              aiConfidenceScore: prev.aiConfidenceScore,
+              latestScreenSummary: prev.latestScreenSummary,
+            };
+          }
+          return incoming;
+        });
+      };
       const res = await apiService.authFetch(`/api/v1/analytics/live-summary?userId=${userId}`);
       if (res.ok) {
-        const data = await res.json();
-        setAiSummary(data);
+        mergeSummary(await res.json());
       } else {
         const fallbackRes = await apiService.authFetch(`/api/v1/analytics/employee-summary/${userId}`);
         if (fallbackRes.ok) {
-          const data = await fallbackRes.json();
-          setAiSummary(data);
+          mergeSummary(await fallbackRes.json());
         }
       }
     } catch (e) {
@@ -102,37 +119,26 @@ export const LiveMonitorView: React.FC = () => {
     // 1. Initial Fetch when employee is selected
     fetchAiSummary(selectedEmployeeId);
 
-    // If running in Electron on workstation, trigger immediate on-demand live vision capture
+    // Only capture the local workstation screen when viewing own account;
+    // remote employees are triggered over WebSocket via manager:subscribe / request_capture.
+    const isOwnAccount = !!user.id && selectedEmployeeId === user.id;
     const electron = (window as any).require?.('electron');
-    if (electron?.ipcRenderer) {
+    if (isOwnAccount && electron?.ipcRenderer) {
       electron.ipcRenderer.invoke('start-live-vision-monitoring', selectedEmployeeId);
     }
 
-    // Trigger on-demand capture across WebSocket for remote workstation agent
-    socketService.requestCapture(selectedEmployeeId);
-
-    // A recurring poll used to re-fetch this same DB read every 60s and
-    // fully replace the card's state with it (setAiSummary(data), not a
-    // merge). Since the live 10-second capture loop deliberately never
-    // persists to the database (persist:false - see monitor.service.ts,
-    // avoids flooding the Screenshot gallery), that DB read always came
-    // back with "no analysis yet" - so every 60s this was overwriting
-    // perfectly good live data with an empty state, which is exactly the
-    // "shows briefly then disappears" symptom this was reported as. The
-    // WebSocket below is the actual real-time channel; nothing here needs
-    // to re-poll the database on a timer.
-
-    // 2. Socket.IO Real-Time Listener via centralized socketService
+    // 2. Socket.IO Real-Time Listener via centralized socketService:
+    // register listener and subscribe BEFORE requesting immediate capture so
+    // the reply room and handler are always ready.
     let handleEmployeeUpdate: ((data: any) => void) | null = null;
 
     try {
-      socketService.subscribe(selectedEmployeeId);
-
       handleEmployeeUpdate = (data: any) => {
         console.log('[Socket.IO] Real-time activity update received for employee:', data);
         if (data) {
           setAiSummary((prev: any) => ({
             ...prev,
+            userId: prev?.userId || selectedEmployeeId,
             department: data.department ?? prev?.department ?? null,
             isActive: data.employeeIsActive ?? prev?.isActive ?? true,
             hasAnalysis: data.analysisAvailable !== false,
@@ -152,28 +158,25 @@ export const LiveMonitorView: React.FC = () => {
         }
       };
 
-      // Only the employee-scoped channel is needed here - 'live:feed' is a
-      // second, broadcast-to-everyone channel carrying the exact same
-      // payload as this one, and its only effect in this component was to
-      // immediately trigger a DB re-fetch (see the note above) right after
-      // this handler had just correctly merged the live data in - the two
-      // listeners were fighting over the same event on every single
-      // 2-minute cycle.
       socketService.on(`employee:update:${selectedEmployeeId}`, handleEmployeeUpdate);
+      socketService.subscribe(selectedEmployeeId);
+      socketService.requestCapture(selectedEmployeeId);
     } catch (e) {
       console.warn('Socket connection error:', e);
     }
 
     // Cleanup socket listener on unmount or user change
     return () => {
-      const electron = (window as any).require?.('electron');
-      if (electron?.ipcRenderer) {
-        electron.ipcRenderer.invoke('stop-live-vision-monitoring');
+      if (isOwnAccount) {
+        const electron = (window as any).require?.('electron');
+        if (electron?.ipcRenderer) {
+          electron.ipcRenderer.invoke('stop-live-vision-monitoring');
+        }
       }
       if (handleEmployeeUpdate) socketService.off(`employee:update:${selectedEmployeeId}`, handleEmployeeUpdate);
       socketService.unsubscribe(selectedEmployeeId);
     };
-  }, [selectedEmployeeId]);
+  }, [selectedEmployeeId, user.id]);
 
   // Fetch registered employees from MongoDB API (drives the Focus dropdown
   // on the summary card below)
@@ -272,7 +275,7 @@ export const LiveMonitorView: React.FC = () => {
                       onClick={async () => {
                         if (!selectedEmployeeId) return;
                         const electron = (window as any).require?.('electron');
-                        if (electron?.ipcRenderer) {
+                        if (user.id && selectedEmployeeId === user.id && electron?.ipcRenderer) {
                           await electron.ipcRenderer.invoke('trigger-live-vision-capture-now', selectedEmployeeId);
                         }
                         socketService.requestCapture(selectedEmployeeId);

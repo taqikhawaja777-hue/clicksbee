@@ -31,15 +31,20 @@ async function bootstrap() {
     const write = res.write;
     const end = res.end;
     const count = (chunk: any, encoding?: any) => {
-      if (chunk) bytes += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk), (typeof encoding === 'string' ? encoding : 'utf8') as BufferEncoding);
+      if (!chunk || typeof chunk === 'function') return;
+      if (Buffer.isBuffer(chunk) || ArrayBuffer.isView(chunk)) {
+        bytes += chunk.byteLength;
+      } else {
+        bytes += Buffer.byteLength(String(chunk), (typeof encoding === 'string' ? encoding : 'utf8') as BufferEncoding);
+      }
     };
-    res.write = function (chunk: any, encoding?: any, cb?: any) {
+    res.write = function (chunk: any, encoding?: any) {
       count(chunk, encoding);
-      return write.call(this, chunk, encoding, cb);
+      return write.apply(this, arguments);
     };
-    res.end = function (chunk?: any, encoding?: any, cb?: any) {
-      if (chunk && typeof chunk !== 'function') count(chunk, encoding);
-      return end.call(this, chunk, encoding, cb);
+    res.end = function (chunk?: any, encoding?: any) {
+      count(chunk, encoding);
+      return end.apply(this, arguments);
     };
     res.on('finish', () => meter.add(routeKey(req.originalUrl || req.url), bytes));
     next();

@@ -13,8 +13,9 @@ export interface AnalyzeScreenshotDto {
   persist?: boolean;
 }
 
-// ~330 KB of JPEG; 1.0.11's Live Monitor / idle captures are well under this.
-export const MAX_ANALYSIS_IMAGE_CHARS = 450_000;
+// Allow legacy desktop versions and high-DPI screens (~1.8 MB) while still
+// rejecting runaway multi-MB payloads.
+export const MAX_ANALYSIS_IMAGE_CHARS = 2_500_000;
 
 export interface ActivityAnalysisResult {
   summary: string;
@@ -49,6 +50,12 @@ export class MonitorService {
   private readonly logger = new Logger(MonitorService.name);
   // In-memory store for employee live status (production: use Redis)
   private employeeStatus: Map<string, { status: string; lastHeartbeat: Date; activeWindow?: string }> = new Map();
+  // Latest live-only vision evaluation per user (so Live Monitor shows recent
+  // live results when switching tabs even when persist=false).
+  private latestLiveAnalysis: Map<
+    string,
+    ActivityAnalysisResult & { employeeIsActive: boolean; department: string | null; analysisAvailable: boolean }
+  > = new Map();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -165,16 +172,19 @@ export class MonitorService {
       timestamp: captureTime,
     };
 
-    // Broadcast via WebSocket Gateway - includes department/resignation
-    // context alongside the vision result so the Live Monitor page can
-    // show "is this relevant to their actual job" without a second
-    // round-trip.
-    this.monitorGateway.broadcastEmployeeUpdate(employeeId, {
+    const livePayload = {
       ...analysisResult,
       employeeIsActive: user.isActive,
       department: user.department?.name || null,
       analysisAvailable: true,
-    } as any);
+    };
+    this.latestLiveAnalysis.set(user.id, livePayload);
+
+    // Broadcast via WebSocket Gateway - includes department/resignation
+    // context alongside the vision result so the Live Monitor page can
+    // show "is this relevant to their actual job" without a second
+    // round-trip.
+    this.monitorGateway.broadcastEmployeeUpdate(employeeId, livePayload as any);
 
     // Update in-memory status
     this.employeeStatus.set(employeeId, {
@@ -272,6 +282,10 @@ export class MonitorService {
     this.monitorGateway.broadcastStatusUpdate(employeeId, status);
 
     return { success: true };
+  }
+
+  getLatestLiveAnalysis(userId: string) {
+    return this.latestLiveAnalysis.get(userId) || null;
   }
 
   /**

@@ -4,6 +4,7 @@ import { Download, Image as ImageIcon, MapPin, Plus, Save, Send, Sheet, Trash2, 
 import {
   apiService,
   apiErrorMessage,
+  isSalesEmployeeViewer,
   LEAD_FIELDS,
   LeadField,
   LeadRecipient,
@@ -262,10 +263,11 @@ const LeadSheetEditor: React.FC<{ sheetId: string; onClose: () => void }> = ({ s
 
   // Sales employees may copy only the Contact column; every other role copies freely.
   const { user: viewer } = useEmployee();
-  const isSalesEmployee = (viewer.category ?? (viewer.role === 'EMPLOYEE' ? 'EMPLOYEE' : undefined)) === 'EMPLOYEE';
+  const isSalesEmployee = isSalesEmployeeViewer(viewer);
   const onCopy = (e: React.ClipboardEvent) => {
     if (!isSalesEmployee || canDownload) return;
-    const field = (e.target as HTMLElement).closest?.('[data-field]')?.getAttribute('data-field');
+    const el = e.target instanceof Element ? e.target : (e.target as Node | null)?.parentElement;
+    const field = el?.closest?.('[data-field]')?.getAttribute('data-field');
     if (field !== 'contact') {
       e.preventDefault();
       setMessage({ ok: false, text: 'Only the Contact number can be copied.' });
