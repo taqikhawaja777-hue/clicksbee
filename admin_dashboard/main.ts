@@ -96,6 +96,7 @@ function createWindow() {
 
 let manualUpdateCheckPending = false;
 let updatePromptVisible = false;
+let deferredUpdateVersion: string | null = null;
 type UpdateState = 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'error';
 let updateStatus: { state: UpdateState; message: string; version?: string } = {
   state: 'idle',
@@ -150,6 +151,7 @@ function registerAutoUpdaterDialogs(): void {
   autoUpdater.on('update-available', async (info) => {
     publishUpdateStatus('available', `Version ${info.version} is available.`, info.version);
     if (updatePromptVisible) return;
+    if (!manualUpdateCheckPending && deferredUpdateVersion === info.version) return;
     updatePromptVisible = true;
     const { response } = await dialog.showMessageBox({
       type: 'info',
@@ -164,6 +166,7 @@ function registerAutoUpdaterDialogs(): void {
     manualUpdateCheckPending = false;
 
     if (response === 0) {
+      deferredUpdateVersion = null;
       publishUpdateStatus('downloading', `Downloading version ${info.version}…`, info.version);
       autoUpdater.downloadUpdate().catch((err) => {
         publishUpdateStatus('error', 'The update could not be downloaded.', info.version);
@@ -174,6 +177,8 @@ function registerAutoUpdaterDialogs(): void {
           detail: err instanceof Error ? err.message : String(err),
         });
       });
+    } else {
+      deferredUpdateVersion = info.version;
     }
   });
 

@@ -36,10 +36,10 @@ export class ChatProofDto {
 export class LeadSheetsController {
   constructor(private readonly sheets: LeadSheetsService) {}
 
-  @ApiOperation({ summary: 'People the sheet can be sent to (Closers, Team Leads, Back Office)' })
+  @ApiOperation({ summary: 'People the sheet can be sent to (Closers, Team Leads, Back Office, and CSRs for Team Leads)' })
   @Get('recipients')
   recipients(@Req() req: any) {
-    return this.sheets.listRecipients(req.user.organizationId);
+    return this.sheets.listRecipients(req.user.organizationId, req.user);
   }
 
   @ApiOperation({ summary: 'My sheets, sheets sent to me (closer), or all (Admin)' })

@@ -25,7 +25,8 @@ const COLUMNS: { field: LeadField; label: string; width: string }[] = [
 // Column order for pasting from Excel: the 7 text fields, chat proof is attached separately.
 const PASTE_ORDER: LeadField[] = ['customerName', 'contact', 'address', 'offer', 'time', 'reference', 'customerResponse'];
 
-const AUTOSAVE_DELAY_MS = 2000;
+const AUTOSAVE_DELAY_MS = 3000;
+const PAGE_SIZE = 100;
 
 const unwrap = <T,>(res: any): T => (res && typeof res === 'object' && 'data' in res ? res.data : res) as T;
 const newRow = (): LeadRow => ({
@@ -223,9 +224,12 @@ const LeadSheetEditor: React.FC<{ sheetId: string; onClose: () => void }> = ({ s
   const [rows, setRows] = useState<LeadRow[]>([]);
   const [title, setTitle] = useState('');
   const [dirty, setDirty] = useState(false);
+  const [page, setPage] = useState(0);
   const [closers, setClosers] = useState<LeadRecipient[]>([]);
   const [closerId, setCloserId] = useState('');
-  const [busy, setBusy] = useState<null | 'save' | 'send' | 'delete' | 'proof' | 'download'>(null);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [busy, setBusy] = useState<null | 'send' | 'delete' | 'proof' | 'download'>(null);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [proofView, setProofView] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -261,59 +265,72 @@ const LeadSheetEditor: React.FC<{ sheetId: string; onClose: () => void }> = ({ s
     return () => document.removeEventListener('keydown', onKey, true);
   }, [canDownload]);
 
-  // Sales employees may copy only the Contact column; every other role copies freely.
+  // Sales employees may copy Contact, Landline, or EID numbers; every other role copies freely.
   const { user: viewer } = useEmployee();
   const isSalesEmployee = isSalesEmployeeViewer(viewer);
   const onCopy = (e: React.ClipboardEvent) => {
     if (!isSalesEmployee || canDownload) return;
     const el = e.target instanceof Element ? e.target : (e.target as Node | null)?.parentElement;
     const field = el?.closest?.('[data-field]')?.getAttribute('data-field');
-    if (field !== 'contact') {
+    const selected = window.getSelection()?.toString().trim() || (el instanceof HTMLInputElement ? el.value.trim() : '');
+    const isEidOrNumber = /^(?:784-?\d{4}-?\d{7}-?\d|[A-Za-z]{1,4}\d{4,}|\+?\d[\d\s\-().]{6,})$/.test(selected);
+    if (field !== 'contact' && !isEidOrNumber) {
       e.preventDefault();
-      setMessage({ ok: false, text: 'Only the Contact number can be copied.' });
+      setMessage({ ok: false, text: 'Only Contact, Landline, or EID numbers can be copied.' });
     }
   };
 
-  const setCell = (ri: number, field: LeadField, value: string) => {
-    setRows((prev) => prev.map((r, i) => (i === ri ? { ...r, [field]: value } : r)));
-    setDirty(true);
-  };
-
-  /** Pasting several cells from Excel (tab/newline separated) fills right and down, adding rows. */
-  const onPaste = (ri: number, field: LeadField) => (e: React.ClipboardEvent<HTMLInputElement>) => {
-    const text = e.clipboardData.getData('text/plain');
-    if (!/[\t\n]/.test(text.replace(/\r?\n$/, ''))) return;
-    e.preventDefault();
-    const lines = text.replace(/\r/g, '').replace(/\n$/, '').split('\n');
-    const startCol = PASTE_ORDER.indexOf(field);
+  const setCell = useCallback((ri: number, field: LeadField, value: string) => {
     setRows((prev) => {
+      if (prev[ri]?.[field] === value) return prev;
       const next = [...prev];
-      lines.forEach((line, li) => {
-        const target = ri + li;
-        while (next.length <= target) next.push(newRow());
-        const row = { ...next[target] };
-        line.split('\t').forEach((value, ci) => {
-          const f = PASTE_ORDER[startCol + ci];
-          if (f) row[f] = value.trim();
-        });
-        next[target] = row;
-      });
+      next[ri] = { ...next[ri], [field]: value };
       return next;
     });
     setDirty(true);
-  };
+  }, []);
+
+  /** Pasting several cells from Excel (tab/newline separated) fills right and down, adding rows. */
+  const onPaste = useCallback(
+    (ri: number, field: LeadField) => (e: React.ClipboardEvent<HTMLInputElement>) => {
+      const text = e.clipboardData.getData('text/plain');
+      if (!/[\t\n]/.test(text.replace(/\r?\n$/, ''))) return;
+      e.preventDefault();
+      const lines = text.replace(/\r/g, '').replace(/\n$/, '').split('\n');
+      const startCol = PASTE_ORDER.indexOf(field);
+      setRows((prev) => {
+        const next = [...prev];
+        for (let li = 0; li < lines.length; li++) {
+          const target = ri + li;
+          while (next.length <= target) next.push(newRow());
+          const row = { ...next[target] };
+          const cells = lines[li].split('\t');
+          for (let ci = 0; ci < cells.length; ci++) {
+            const f = PASTE_ORDER[startCol + ci];
+            if (f) row[f] = cells[ci].trim();
+          }
+          next[target] = row;
+        }
+        return next;
+      });
+      setDirty(true);
+    },
+    [],
+  );
 
   // Latest values, so an edit typed while a save is in flight stays "unsaved" and gets the next save.
   const latest = useRef({ rows, title });
   latest.current = { rows, title };
 
-  const save = async (quiet = false): Promise<boolean> => {
+  const save = useCallback(async (quiet = false): Promise<boolean> => {
     if (!editable) return true;
-    setBusy('save');
-    const sent = { rows, title };
+    if (savingRef.current) return true;
+    savingRef.current = true;
+    setSaving(true);
+    const sent = { rows: latest.current.rows, title: latest.current.title };
     try {
       const s = unwrap<LeadSheet>(await apiService.updateLeadSheet(sheetId, sent));
-      setSheet(s);
+      setSheet((prev) => (prev ? { ...prev, title: s.title, updatedAt: s.updatedAt } : s));
       if (latest.current.rows === sent.rows && latest.current.title === sent.title) setDirty(false);
       if (!quiet) setMessage({ ok: true, text: 'Saved.' });
       return true;
@@ -321,17 +338,17 @@ const LeadSheetEditor: React.FC<{ sheetId: string; onClose: () => void }> = ({ s
       setMessage({ ok: false, text: apiErrorMessage(err, 'Could not save.') });
       return false;
     } finally {
-      setBusy(null);
+      savingRef.current = false;
+      setSaving(false);
     }
-  };
+  }, [editable, sheetId]);
 
-  // No Save button: changes save by themselves 2 s after the last edit (and on close / send).
+  // Background autosave 3 s after the last edit without locking the UI.
   useEffect(() => {
     if (!editable || !dirty || busy) return;
     const t = setTimeout(() => void save(true), AUTOSAVE_DELAY_MS);
     return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, title, dirty, editable, busy]);
+  }, [rows, title, dirty, editable, busy, save]);
 
   const send = async () => {
     if (!closerId) {
@@ -444,12 +461,12 @@ const LeadSheetEditor: React.FC<{ sheetId: string; onClose: () => void }> = ({ s
           {editable && (
             <button
               onClick={() => void save()}
-              disabled={busy !== null}
+              disabled={saving || busy !== null}
               title="Saves the sheet in the app (nothing is downloaded)"
               className="inline-flex items-center space-x-1.5 px-3 py-2 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 font-bold text-xs rounded-xl cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" />
-              <span>{busy === 'save' ? 'Saving…' : dirty ? 'Save' : 'Saved'}</span>
+              <span>{saving ? 'Saving…' : dirty ? 'Save' : 'Saved'}</span>
             </button>
           )}
           {sheet?.canDownload && (
@@ -542,7 +559,9 @@ const LeadSheetEditor: React.FC<{ sheetId: string; onClose: () => void }> = ({ s
                     </td>
                   </tr>
                 )}
-                {rows.map((row, ri) => (
+                {rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map((row, idx) => {
+                  const ri = page * PAGE_SIZE + idx;
+                  return (
                   <tr key={row.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                     <td className="px-2 py-1.5 text-center text-slate-400 border-b border-r border-slate-100 dark:border-slate-800">{ri + 1}</td>
                     {COLUMNS.map((col) => (
@@ -622,21 +641,45 @@ const LeadSheetEditor: React.FC<{ sheetId: string; onClose: () => void }> = ({ s
                       </td>
                     )}
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           )}
           {editable && (
-            <button
-              onClick={() => {
-                setRows((prev) => [...prev, newRow()]);
-                setDirty(true);
-              }}
-              className="mt-3 inline-flex items-center space-x-1.5 px-3 py-1.5 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 font-bold text-xs rounded-lg cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add customer</span>
-            </button>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <button
+                onClick={() => {
+                  setRows((prev) => [...prev, newRow()]);
+                  setDirty(true);
+                }}
+                className="inline-flex items-center space-x-1.5 px-3 py-1.5 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 font-bold text-xs rounded-lg cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add customer</span>
+              </button>
+              {rows.length > PAGE_SIZE && (
+                <div className="flex items-center gap-2 text-xs text-slate-500">
+                  <button
+                    onClick={() => setPage((p) => Math.max(0, p - 1))}
+                    disabled={page === 0}
+                    className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                  >
+                    Prev
+                  </button>
+                  <span>
+                    Page {page + 1} / {Math.ceil(rows.length / PAGE_SIZE)} ({rows.length} rows)
+                  </span>
+                  <button
+                    onClick={() => setPage((p) => Math.min(Math.ceil(rows.length / PAGE_SIZE) - 1, p + 1))}
+                    disabled={page >= Math.ceil(rows.length / PAGE_SIZE) - 1}
+                    className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
+            </div>
           )}
         </div>
 

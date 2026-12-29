@@ -12,6 +12,8 @@ export type LeadRow = Record<LeadField, string> & { id: string; chatProofId: str
 
 // The agent sends a sheet to ONE of these people (stored in LeadSheet.closerId).
 export const RECIPIENT_CATEGORIES: Category[] = ['CLOSER', 'TEAM_LEAD', 'BACK_OFFICE'];
+// Team Leads and Admins can also send/forward a sheet directly to a CSR (EMPLOYEE).
+export const TEAM_LEAD_RECIPIENT_CATEGORIES: Category[] = ['EMPLOYEE', 'CLOSER', 'TEAM_LEAD', 'BACK_OFFICE'];
 
 const MAX_ROWS = 1000;
 const MAX_CELL = 1000;
@@ -59,11 +61,14 @@ export function canViewSheet(sheet: SheetRef, user: SheetUser): boolean {
  */
 export function sheetRights(sheet: SheetRef, user: SheetUser) {
   const admin = isAdminLike(user);
+  const category = categoryOf(user);
   const creatorDraft = sheet.createdBy === user.id && sheet.status === 'DRAFT';
   const recipient = sheet.status === 'SENT' && sheet.closerId === user.id;
+  // Team Leads (and Admins) can also forward/send a sheet that was given to them to a CSR.
+  const canForward = recipient && (category === 'TEAM_LEAD' || admin);
   return {
     canEdit: admin || creatorDraft || recipient,
-    canSend: creatorDraft,
+    canSend: creatorDraft || canForward,
     canDelete: admin || creatorDraft,
     canDownload: admin,
   };
@@ -76,8 +81,13 @@ export class LeadSheetsService {
     private readonly notifications: NotificationsService,
   ) {}
 
-  /** People a sheet can be sent to: Closers, Team Leads and Back Office. */
-  async listRecipients(organizationId: string) {
+  /** People a sheet can be sent to: Closers, Team Leads, Back Office (and CSRs for Team Lead / Admin / SM). */
+  async listRecipients(organizationId: string, sender?: SheetUser) {
+    const senderCat = sender ? categoryOf(sender) : null;
+    const allowed =
+      senderCat && (senderCat === 'TEAM_LEAD' || senderCat === 'SM' || isAdminLike(sender!))
+        ? TEAM_LEAD_RECIPIENT_CATEGORIES
+        : RECIPIENT_CATEGORIES;
     const users = await this.prisma.user.findMany({
       where: { organizationId, isActive: true },
       select: { id: true, firstName: true, lastName: true, role: true, designation: true, officeCategory: true },
@@ -85,12 +95,12 @@ export class LeadSheetsService {
     });
     return users
       .map((u) => ({ u, category: categoryOf(u) }))
-      .filter(({ category }) => RECIPIENT_CATEGORIES.includes(category))
+      .filter(({ category }) => allowed.includes(category))
       .map(({ u, category }) => ({
         id: u.id,
         name: `${u.firstName} ${u.lastName}`.trim(),
         category,
-        roleLabel: CATEGORY_LABELS[category],
+        roleLabel: category === 'EMPLOYEE' ? 'CSR' : CATEGORY_LABELS[category],
       }));
   }
 
@@ -177,12 +187,12 @@ export class LeadSheetsService {
   async send(user: SheetUser, id: string, closerId: string) {
     const sheet = await this.load(user, id);
     if (!sheetRights(sheet, user).canSend) {
-      throw new BadRequestException('Only the person who made this draft can send it, and only once');
+      throw new BadRequestException('Only the person who made this draft or a Team Lead reviewing it can send it');
     }
     const rows = sanitizeRows(sheet.rows);
     if (rows.length === 0) throw new BadRequestException('Add at least one customer before sending');
-    const recipient = (await this.listRecipients(user.organizationId)).find((c) => c.id === closerId);
-    if (!recipient) throw new BadRequestException('Choose a Closer, Team Lead or Back Office person from your organization');
+    const recipient = (await this.listRecipients(user.organizationId, user)).find((c) => c.id === closerId);
+    if (!recipient) throw new BadRequestException('Choose a valid recipient from your organization');
 
     await this.prisma.leadSheet.update({
       where: { id: sheet.id },

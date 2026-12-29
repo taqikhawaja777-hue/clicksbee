@@ -23,6 +23,7 @@ import fs from 'fs';
 import {
   ActivityState,
   ACTIVE_STATES,
+  AFTER_CALL_WORK_SECONDS,
   CALL_MERGE_GAP_SECONDS,
   DEFAULT_UNPRODUCTIVE_KEYWORDS,
   DIALER_CONTEXT_SECONDS,
@@ -33,6 +34,7 @@ import {
   SPREADSHEET_INPUT_SECONDS,
   analyzeInputPattern,
   classifyTick,
+  dialerForMicProcess,
   isSpreadsheetWindow,
   isUnproductiveWindow,
 } from './activityClassifier';
@@ -191,6 +193,7 @@ class IdleTimeTracker {
   // Current idle episode (ms epoch of the last input), for the idle alert.
   private idleEpisodeStart: number | null = null;
   private idleNotification: Notification | null = null;
+  private consecutiveIdlePolls = 0;
 
   // Activity classification (see activityClassifier.ts)
   private breakdown: ActivityBreakdown = emptyBreakdown();
@@ -522,6 +525,7 @@ class IdleTimeTracker {
     this.noCallAlerted = false;
     this.suspiciousSince = null;
     this.gapPausedForBreak = false;
+    this.consecutiveIdlePolls = 0;
   }
 
   private async resumeFromExistingSnapshot(): Promise<void> {
@@ -648,11 +652,13 @@ class IdleTimeTracker {
       now,
     );
     const secondsSinceVoice = this.audioProbe.secondsSinceVoice(micProcesses, now);
+    const threeCxContext = now - this.lastThreeCxFocusAt <= DIALER_CONTEXT_SECONDS * 1000;
+    const hasActiveCallMic = micProcesses.some((p) => dialerForMicProcess(p, threeCxContext) !== null);
     const result = classifyTick({
       idleSeconds: idleSecondsNow,
       foreground: { dialer: foregroundDialer, unproductive },
       micProcesses,
-      threeCxContext: now - this.lastThreeCxFocusAt <= DIALER_CONTEXT_SECONDS * 1000,
+      threeCxContext,
       secondsSinceVoice,
       pattern,
       // A call still marked open that isn't on the mic any more ended just now.
@@ -663,7 +669,7 @@ class IdleTimeTracker {
     // Spreadsheet time: Excel / Sheets in front AND the mouse or keyboard used recently.
     const spreadsheet =
       isSpreadsheetWindow(win?.title || '', win?.owner?.name || '') && idleSecondsNow <= SPREADSHEET_INPUT_SECONDS;
-    this.applyTick(result.state, result.dialer, result.reason || null, now, idleSecondsNow, spreadsheet);
+    this.applyTick(result.state, result.dialer, result.reason || null, now, idleSecondsNow, spreadsheet, hasActiveCallMic);
 
     this.lastDiagnostics = {
       at: new Date(now).toISOString(),
@@ -688,6 +694,7 @@ class IdleTimeTracker {
     now: number,
     idleSecondsNow: number,
     spreadsheet = false,
+    hasActiveCallMic = false,
   ): void {
     const secs = POLL_INTERVAL_MS / 1000;
     const b = this.breakdown;
@@ -754,11 +761,25 @@ class IdleTimeTracker {
     }
 
     // Idle alert episode (real idle only; suspicious has its own alert).
-    if (state === 'IDLE' && this.idleEpisodeStart === null) {
-      this.startIdleEpisode(now - idleSecondsNow * 1000);
-    } else if (state !== 'IDLE' && state !== 'SUSPICIOUS' && this.idleEpisodeStart !== null) {
-      // Input resumed idleSecondsNow ago; a headset call with no input ends it now.
-      this.endIdleEpisode('active', idleSecondsNow >= IDLE_THRESHOLD_SECONDS ? now : now - idleSecondsNow * 1000);
+    // Never beep or send an idle alert while a dialer still holds the mic
+    // (e.g. CSR handed the headphone to a Closer) or within AFTER_CALL_WORK_SECONDS
+    // of a call ending, and require 3 consecutive IDLE polls (30s) so a brief
+    // audio/mic glitch does not trigger a false beep/alert.
+    const inCallGrace =
+      hasActiveCallMic ||
+      (this.lastCallEndedAt !== null && now - this.lastCallEndedAt < AFTER_CALL_WORK_SECONDS * 1000);
+
+    if (state === 'IDLE' && !inCallGrace) {
+      this.consecutiveIdlePolls += 1;
+      if (this.consecutiveIdlePolls >= 3 && this.idleEpisodeStart === null) {
+        this.startIdleEpisode(now - idleSecondsNow * 1000);
+      }
+    } else {
+      this.consecutiveIdlePolls = 0;
+      if (state !== 'IDLE' && state !== 'SUSPICIOUS' && this.idleEpisodeStart !== null) {
+        // Input resumed idleSecondsNow ago; a headset call with no input ends it now.
+        this.endIdleEpisode('active', idleSecondsNow >= IDLE_THRESHOLD_SECONDS ? now : now - idleSecondsNow * 1000);
+      }
     }
 
     this.lastState = state;

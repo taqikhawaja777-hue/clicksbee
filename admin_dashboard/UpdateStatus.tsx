@@ -11,9 +11,10 @@ const initialStatus: UpdateStatus = {
   message: 'Updates are checked automatically.',
 };
 
-/** Displays the native Electron updater state without affecting web builds. */
+/** Displays the native Electron updater state only when an update is available, downloading, or ready. */
 export function UpdateStatusIndicator() {
   const [status, setStatus] = useState<UpdateStatus>(initialStatus);
+  const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
 
   useEffect(() => {
     const ipcRenderer = (window as any).require?.('electron')?.ipcRenderer;
@@ -25,11 +26,14 @@ export function UpdateStatusIndicator() {
     return () => ipcRenderer.removeListener('updater:status', onStatus);
   }, []);
 
-  const color = status.state === 'error'
-    ? '#dc2626'
-    : status.state === 'ready'
-    ? '#059669'
-    : '#64748b';
+  if (status.state !== 'available' && status.state !== 'downloading' && status.state !== 'ready') {
+    return null;
+  }
+  if (status.version && dismissedVersion === status.version && status.state === 'available') {
+    return null;
+  }
+
+  const color = status.state === 'ready' ? '#059669' : '#0284c7';
 
   return (
     <div
@@ -47,9 +51,22 @@ export function UpdateStatusIndicator() {
         color,
         fontSize: 12,
         fontWeight: 600,
+        display: 'flex',
+        alignItems: 'center',
+        gap: 8,
       }}
     >
-      {status.message}
+      <span>{status.message}</span>
+      {status.state === 'available' && (
+        <button
+          type="button"
+          onClick={() => setDismissedVersion(status.version || '__dismissed__')}
+          aria-label="Dismiss update notice"
+          style={{ background: 'none', border: 'none', color: '#64748b', cursor: 'pointer', fontSize: 14, lineHeight: 1 }}
+        >
+          ×
+        </button>
+      )}
     </div>
   );
 }

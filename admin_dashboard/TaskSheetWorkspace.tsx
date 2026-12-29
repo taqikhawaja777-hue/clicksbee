@@ -28,37 +28,67 @@ import {
 const PAGE_SIZE = 100;
 const AUTOSAVE_MS = 60_000;
 
-/** Numbers only - anything containing letters (names, addresses, EIDs like "DX0163...") is never copyable. */
-export const isCopyableValue = (value: string): boolean => /\d/.test(value) && !/\p{L}/u.test(value);
+/** Numbers only for general cells; EID columns may contain letters + digits (e.g. "DX0163..."). */
+export const isCopyableValue = (value: string, allowAlphanumeric = false): boolean =>
+  allowAlphanumeric ? /\d/.test(value) : /\d/.test(value) && !/\p{L}/u.test(value);
 
 // UAE mobile: 5XXXXXXXX, 05XXXXXXXX, 9715XXXXXXXX, +971 5X XXX XXXX, 009715XXXXXXXX.
 const UAE_MOBILE = /^(?:\+?971|00971|0)?5\d{8}$/;
-const PHONE_HEADER = /phone|mobile|contact|cell|msisdn|whats\s*app|\btel\b/i;
+// UAE landline (02/03/04/06/07/09 + 7 digits) or general 7-15 digit phone/landline.
+const UAE_LANDLINE = /^(?:\+?971|00971|0)?[234679]\d{7}$/;
+// Emirates ID (784-YYYY-NNNNNNN-C) or alphanumeric EID (e.g. DX0163...).
+const EID_VALUE = /^(?:784-?\d{4}-?\d{7}-?\d|[A-Za-z]{1,4}\d{4,})$/;
+const PHONE_HEADER = /phone|mobile|contact|cell|msisdn|whats\s*app|\btel\b|land\s*line|landline/i;
+const EID_HEADER = /\beid\b|e\.?i\.?d|emirates\s*id/i;
 
-export const isPhoneValue = (value: string): boolean => UAE_MOBILE.test(value.replace(/[\s\-().]/g, ''));
+export const isPhoneValue = (value: string): boolean => {
+  const clean = value.replace(/[\s\-().]/g, '');
+  return UAE_MOBILE.test(clean) || UAE_LANDLINE.test(clean);
+};
+
+export const isEidValue = (value: string): boolean => EID_VALUE.test(value.trim());
 
 /**
- * The columns an assignee may copy from: phone numbers only. A column counts
- * when its header says so ("Phone", "Mobile", "Contact"... never "Line ...")
- * or when most of its values are mobile numbers. Line numbers, EIDs and
- * every other column stay locked.
+ * The columns an assignee may copy from: phone numbers, landlines, and EID numbers.
+ * Other columns (names, addresses, account line numbers, etc.) stay locked.
  */
-export function phoneColumns(header: string[], rows: string[][]): Set<number> {
+export function eidColumns(header: string[], rows: string[][]): Set<number> {
   const out = new Set<number>();
   header.forEach((h, c) => {
-    if (PHONE_HEADER.test(h) && !/line/i.test(h)) {
+    if (EID_HEADER.test(h)) {
       out.add(c);
       return;
     }
     let filled = 0;
-    let phones = 0;
+    let eids = 0;
     for (const row of rows.slice(0, 500)) {
       const v = (row[c] ?? '').trim();
       if (!v) continue;
       filled++;
-      if (isPhoneValue(v)) phones++;
+      if (isEidValue(v)) eids++;
     }
-    if (filled > 0 && phones / filled >= 0.6) out.add(c);
+    if (filled > 0 && eids / filled >= 0.6) out.add(c);
+  });
+  return out;
+}
+
+export function phoneColumns(header: string[], rows: string[][]): Set<number> {
+  const out = new Set<number>();
+  header.forEach((h, c) => {
+    const isLandlineHeader = /land\s*line|landline/i.test(h);
+    if ((PHONE_HEADER.test(h) && (isLandlineHeader || !/\bline\b/i.test(h))) || EID_HEADER.test(h)) {
+      out.add(c);
+      return;
+    }
+    let filled = 0;
+    let matches = 0;
+    for (const row of rows.slice(0, 500)) {
+      const v = (row[c] ?? '').trim();
+      if (!v) continue;
+      filled++;
+      if (isPhoneValue(v) || isEidValue(v)) matches++;
+    }
+    if (filled > 0 && matches / filled >= 0.6) out.add(c);
   });
   return out;
 }
@@ -209,20 +239,24 @@ export const TaskSheetWorkspace: React.FC<{
 
   const answeredCount = useMemo(() => {
     if (!data) return 0;
-    const keys = new Set([...Object.keys(data.responses), ...Object.keys(edits)]);
     let n = 0;
-    keys.forEach((k) => {
-      if (rowValue(k).response) n++;
-    });
+    const saved = data.responses;
+    for (const k of Object.keys(saved)) {
+      const e = edits[k];
+      if ((e ? e.response : saved[k]?.response) || '') n++;
+    }
+    for (const k of Object.keys(edits)) {
+      if (!(k in saved) && edits[k]?.response) n++;
+    }
     return n;
-  }, [data, edits, rowValue]);
+  }, [data, edits]);
 
   /** Saves changed rows; returns false if it failed. */
   const save = useCallback(
     async (quiet = false): Promise<boolean> => {
       const sent = editsRef.current;
       if (Object.keys(sent).length === 0) return true;
-      if (savingRef.current) return false;
+      if (savingRef.current) return true;
       savingRef.current = true;
       setSaving(true);
       try {
@@ -238,7 +272,6 @@ export const TaskSheetWorkspace: React.FC<{
           return next;
         });
         if (!quiet) flash('ok', 'Changes saved');
-        onChanged?.();
         return true;
       } catch (err) {
         flash('error', apiErrorMessage(err, 'Could not save - check your internet and try again.'));
@@ -248,7 +281,7 @@ export const TaskSheetWorkspace: React.FC<{
         setSaving(false);
       }
     },
-    [taskId, flash, onChanged],
+    [taskId, flash],
   );
 
   // Autosave every minute so a crash or a forgotten Save doesn't lose work.
@@ -265,16 +298,19 @@ export const TaskSheetWorkspace: React.FC<{
       const ok = await save(true);
       if (!ok) return;
     }
+    onChanged?.();
     onClose();
-  }, [canEdit, save, onClose]);
+  }, [canEdit, save, onChanged, onClose]);
 
   const sheet = data?.sheets[activeSheet];
   const copyableColumns = useMemo(() => (sheet ? phoneColumns(sheet.header, sheet.rows) : new Set<number>()), [sheet]);
+  const eidCols = useMemo(() => (sheet ? eidColumns(sheet.header, sheet.rows) : new Set<number>()), [sheet]);
 
   const copyValue = useCallback(
     (value: string, column: number) => {
-      if (isProtected && (!copyableColumns.has(column) || !isCopyableValue(value))) {
-        flash('info', 'Only phone numbers can be copied - line numbers, EIDs and other details are protected.');
+      const allowAlpha = eidCols.has(column) || isEidValue(value);
+      if (isProtected && (!copyableColumns.has(column) || !isCopyableValue(value, allowAlpha))) {
+        flash('info', 'Only phone numbers, landlines and EID numbers can be copied - other details are protected.');
         return;
       }
       writeClipboard(value).then(
@@ -282,7 +318,7 @@ export const TaskSheetWorkspace: React.FC<{
         () => flash('error', 'Could not copy'),
       );
     },
-    [isProtected, copyableColumns, flash],
+    [isProtected, copyableColumns, eidCols, flash],
   );
 
   // Keyboard + clipboard rules for the protected (assignee) view.
@@ -333,6 +369,10 @@ export const TaskSheetWorkspace: React.FC<{
   const visibleRows = useMemo(() => {
     if (!sheet) return [];
     const q = search.trim().toLowerCase();
+    // Fast path: when showing all rows with no search, avoid reading every row's edit state on every keystroke.
+    if (filter === 'all' && !q) {
+      return sheet.rows.map((_, ri) => ri);
+    }
     const out: number[] = [];
     sheet.rows.forEach((row, ri) => {
       const v = rowValue(rowKey(activeSheet, ri));
@@ -342,7 +382,7 @@ export const TaskSheetWorkspace: React.FC<{
       out.push(ri);
     });
     return out;
-  }, [sheet, activeSheet, filter, search, rowValue]);
+  }, [sheet, activeSheet, filter, search, filter === 'all' && !search.trim() ? null : rowValue]);
 
   useEffect(() => {
     setPage(0);
@@ -564,7 +604,7 @@ export const TaskSheetWorkspace: React.FC<{
             <Lock className="w-3.5 h-3.5 shrink-0" />
             <span>
               {canEdit
-                ? "Your manager's columns are locked. Fill in Client Response and Remarks, then Save and Send to manager. Only phone numbers can be copied (click the copy icon, or select a phone number and press Ctrl+C). This file can't be downloaded."
+                ? "Your manager's columns are locked. Fill in Client Response and Remarks, then Save and Send to manager. Only phone numbers, landlines and EID numbers can be copied (click the copy icon, or select a cell and press Ctrl+C). This file can't be downloaded."
                 : 'This spreadsheet was sent to your manager and is now read-only. Ask your manager to send it back if you need to change something.'}
             </span>
           </div>
@@ -686,7 +726,8 @@ export const TaskSheetWorkspace: React.FC<{
                       </td>
                       {sheet.header.map((_, c) => {
                         const cell = row[c] ?? '';
-                        const copyable = cell !== '' && (!isProtected || (copyableColumns.has(c) && isCopyableValue(cell)));
+                        const allowAlpha = eidCols.has(c) || isEidValue(cell);
+                        const copyable = cell !== '' && (!isProtected || (copyableColumns.has(c) && isCopyableValue(cell, allowAlpha)));
                         const isSelected = selected?.r === ri && selected?.c === c;
                         return (
                           <td
@@ -707,7 +748,7 @@ export const TaskSheetWorkspace: React.FC<{
                                     copyValue(cell, c);
                                   }}
                                   className="shrink-0 p-0.5 rounded text-slate-300 hover:text-indigo-600 group-hover:text-slate-400 cursor-pointer"
-                                  title={isProtected ? 'Copy phone number' : 'Copy cell'}
+                                  title={isProtected ? 'Copy phone, landline or EID' : 'Copy cell'}
                                 >
                                   <Copy className="w-3 h-3" />
                                 </button>
